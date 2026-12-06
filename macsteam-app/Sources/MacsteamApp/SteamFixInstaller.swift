@@ -135,17 +135,30 @@ enum SteamFixInstaller {
                       fixID: String,
                       installDir: URL) throws -> SteamFixInstallResult {
         let fm = FileManager.default
+        let work = fm.temporaryDirectory
+            .appendingPathComponent("macsteam-fix-data-\(UUID().uuidString)", isDirectory: true)
+        try Paths.ensureDir(work)
+        defer { try? fm.removeItem(at: work) }
+
+        let zip = work.appendingPathComponent("fix.zip")
+        try zipData.write(to: zip, options: .atomic)
+        return try apply(zipURL: zip, appID: appID, fixID: fixID, installDir: installDir)
+    }
+
+    static func apply(zipURL: URL,
+                      appID: Int,
+                      fixID: String,
+                      installDir: URL) throws -> SteamFixInstallResult {
+        let fm = FileManager.default
         try ensureWritable(installDir: installDir, fm: fm)
         let work = fm.temporaryDirectory
             .appendingPathComponent("macsteam-fix-\(UUID().uuidString)", isDirectory: true)
         try Paths.ensureDir(work)
         defer { try? fm.removeItem(at: work) }
 
-        let zip = work.appendingPathComponent("fix.zip")
-        try zipData.write(to: zip, options: .atomic)
         let extract = work.appendingPathComponent("extracted", isDirectory: true)
         try Paths.ensureDir(extract)
-        let unzip = Subprocess.run("/usr/bin/unzip", ["-q", "-o", zip.path, "-d", extract.path])
+        let unzip = Subprocess.run("/usr/bin/unzip", ["-q", "-o", zipURL.path, "-d", extract.path])
         guard unzip.code == 0 else {
             throw SteamFixInstallError.failed(
                 unzip.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
