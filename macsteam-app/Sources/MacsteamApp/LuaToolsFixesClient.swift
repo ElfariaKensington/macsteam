@@ -127,7 +127,7 @@ actor LuaToolsFixesClient {
     private init() {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 30
-        cfg.timeoutIntervalForResource = 180
+        cfg.timeoutIntervalForResource = 1800
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.httpAdditionalHeaders = ["User-Agent": "macSteam Config/0.9"]
         session = URLSession(configuration: cfg)
@@ -165,17 +165,74 @@ actor LuaToolsFixesClient {
         }
     }
 
+    private static let maxManifestBytes: Int = 256 * 1024 * 1024
+    private static let maxFixBytes: Int64 = 8 * 1024 * 1024 * 1024
+
     /// Download the `manifest` slot of a fix. The API returns a short-lived signed
     /// R2 URL after checking the lua.tools account and daily limit.
     func downloadManifest(fixID: String) async throws -> Data {
-        try await downloadSlot(fixID: fixID, slot: "manifest")
+        let url = try await fetchSignedDownloadURL(fixID: fixID, slot: "manifest")
+        LuaToolsLog.write("Downloading LuaTools fix \(fixID) (manifest).")
+        let file: Data
+        let response: URLResponse
+        do {
+            (file, response) = try await session.data(from: url)
+        } catch {
+            throw LuaToolsFixesError.network(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw LuaToolsFixesError.invalidResponse
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw LuaToolsFixesError.http(http.statusCode, "")
+        }
+        guard file.count <= Self.maxManifestBytes else {
+            throw LuaToolsFixesError.downloadTooLarge
+        }
+        LuaToolsLog.write("Downloaded \(file.count) bytes for fix \(fixID) (manifest).")
+        return file
     }
 
-    func downloadFix(fixID: String) async throws -> Data {
-        try await downloadSlot(fixID: fixID, slot: "fix")
+    /// Stream the `fix` slot to a temporary file on disk so multi-hundred-MB or GB
+    /// fixes don't blow memory or hit the small in-memory cap. Caller owns cleanup.
+    func downloadFixToFile(fixID: String) async throws -> URL {
+        let url = try await fetchSignedDownloadURL(fixID: fixID, slot: "fix")
+        LuaToolsLog.write("Downloading LuaTools fix \(fixID) (fix).")
+        let tempURL: URL
+        let response: URLResponse
+        do {
+            (tempURL, response) = try await session.download(from: url)
+        } catch {
+            throw LuaToolsFixesError.network(error.localizedDescription)
+        }
+        let fm = FileManager.default
+        guard let http = response as? HTTPURLResponse else {
+            try? fm.removeItem(at: tempURL)
+            throw LuaToolsFixesError.invalidResponse
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            try? fm.removeItem(at: tempURL)
+            throw LuaToolsFixesError.http(http.statusCode, "")
+        }
+        let size = (try? fm.attributesOfItem(atPath: tempURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+        guard size <= Self.maxFixBytes else {
+            try? fm.removeItem(at: tempURL)
+            throw LuaToolsFixesError.downloadTooLarge
+        }
+        let dest = fm.temporaryDirectory
+            .appendingPathComponent("macsteam-fix-download-\(UUID().uuidString).zip")
+        try? fm.removeItem(at: dest)
+        do {
+            try fm.moveItem(at: tempURL, to: dest)
+        } catch {
+            try? fm.removeItem(at: tempURL)
+            throw LuaToolsFixesError.network(error.localizedDescription)
+        }
+        LuaToolsLog.write("Downloaded \(size) bytes for fix \(fixID) (fix).")
+        return dest
     }
 
-    private func downloadSlot(fixID: String, slot: String) async throws -> Data {
+    private func fetchSignedDownloadURL(fixID: String, slot: String) async throws -> URL {
         var comps = URLComponents(url: baseURL.appendingPathComponent("/api/denuvo/download"),
                                   resolvingAgainstBaseURL: false)!
         comps.queryItems = [
@@ -208,25 +265,7 @@ actor LuaToolsFixesClient {
         guard let url = URL(string: signed.url) else {
             throw LuaToolsFixesError.invalidResponse
         }
-        LuaToolsLog.write("Downloading LuaTools fix \(fixID) (\(slot)).")
-        let file: Data
-        let response: URLResponse
-        do {
-            (file, response) = try await session.data(from: url)
-        } catch {
-            throw LuaToolsFixesError.network(error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw LuaToolsFixesError.invalidResponse
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            throw LuaToolsFixesError.http(http.statusCode, "")
-        }
-        guard file.count <= 256 * 1024 * 1024 else {
-            throw LuaToolsFixesError.downloadTooLarge
-        }
-        LuaToolsLog.write("Downloaded \(file.count) bytes for fix \(fixID) (\(slot)).")
-        return file
+        return url
     }
 
     private func authorizedGet(url: URL,

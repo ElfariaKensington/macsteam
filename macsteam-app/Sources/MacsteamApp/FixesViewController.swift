@@ -834,13 +834,14 @@ final class LuaToolsFixDetailViewController: NSViewController {
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 self.statusLabel.stringValue = "Downloading fix files…"
-                let data = try await LuaToolsFixesClient.shared.downloadFix(fixID: fix.id)
+                let zipURL = try await LuaToolsFixesClient.shared.downloadFixToFile(fixID: fix.id)
+                defer { try? FileManager.default.removeItem(at: zipURL) }
                 self.statusLabel.stringValue = "Installing fix files into the game folder…"
                 let target = installDir
                 let fixID = fix.id
                 let result = try await Task.detached {
                     try SteamFixInstaller.apply(
-                        zipData: data, appID: appID, fixID: fixID, installDir: target)
+                        zipURL: zipURL, appID: appID, fixID: fixID, installDir: target)
                 }.value
                 self.refreshAppliedFixes()
                 self.statusLabel.stringValue =
