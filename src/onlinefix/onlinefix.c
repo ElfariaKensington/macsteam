@@ -13,7 +13,6 @@
 _Atomic bool of_ready;
 static uint32_t (*session_original)(void *, uint32_t, uint8_t);
 static OFDispatch network_original;
-void of_networking(void);
 
 static void launch_hook(void *pc, DobbyRegisterContext *registers) {
     (void)pc;

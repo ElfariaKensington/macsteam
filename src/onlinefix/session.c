@@ -60,10 +60,26 @@ void of_start(const char *command, const uint64_t *game) {
     }
 }
 
+void of_identity_queried(uint32_t method) {
+    pthread_mutex_lock(&lock);
+    bool first = current.game && !current.identity_seen;
+    if (first) current.identity_seen = true;
+    uint32_t game = current.game, early = current.early_networking;
+    pthread_mutex_unlock(&lock);
+    if (first) of_log("game=%u queried its AppID via %08x (ignored %u pre-game networking calls)", game, method, early);
+}
+
 void of_networking(void) {
     pthread_mutex_lock(&lock);
-    bool changed = current.game && !current.networking;
-    if (current.game) current.networking = true;
+    bool changed = false;
+    if (current.game) {
+        if (!current.identity_seen) {
+            ++current.early_networking;
+        } else if (!current.networking) {
+            current.networking = true;
+            changed = true;
+        }
+    }
     pthread_mutex_unlock(&lock);
     if (changed) of_log("networking active: matchmaking uses 480");
 }

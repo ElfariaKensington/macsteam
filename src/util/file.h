@@ -18,4 +18,6 @@ void sx_file_config_path(char *buf, size_t bufsz);
 int sx_file_patch_bytes(const char *path, const uint8_t *find, size_t find_len,
                         const uint8_t *replace, size_t write_len);
 
+int sx_file_steamui_main_js(const char *home, char *buf, size_t bufsz);
+
 #endif // MACSTEAM_UTIL_FILE_H

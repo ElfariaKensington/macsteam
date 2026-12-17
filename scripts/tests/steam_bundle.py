@@ -2,6 +2,7 @@
 """Fetch Valve's pristine Steam macOS client files for the compatibility tests.
 
     steam_bundle.py sp-js          # prints the path of the pristine steamui/sp.js
+    steam_bundle.py steamui        # prints a folder holding pristine steamui/sp.js and css/sp.css
     steam_bundle.py steamclient    # prints the path of the arm64 steamclient.dylib
     steam_bundle.py build          # prints the live client build number
 
@@ -67,14 +68,49 @@ def _cached(name, make):
     return path
 
 
+def _find_main_steamui_pair(z):
+    names = {e.replace("\\", "/"): e for e in z.namelist()}
+    if "steamui/sp.js" in names and "steamui/css/sp.css" in names:
+        return ("sp.js", names["steamui/sp.js"]), ("css/sp.css", names["steamui/css/sp.css"])
+    for norm, orig in names.items():
+        if norm.startswith("steamui/chunk~") and norm.endswith(".js"):
+            data = z.read(orig)
+            if b"ShowCloudIssueDialog(" in data:
+                stem = norm[len("steamui/"):-3]
+                css_norm = "steamui/css/" + stem + ".css"
+                if css_norm not in names:
+                    raise RuntimeError("%s not in package" % css_norm)
+                return (stem + ".js", orig), ("css/" + stem + ".css", names[css_norm])
+    raise RuntimeError("steamui/sp.js (or main steamui chunk) not in package")
+
+
 def sp_js():
     def make(text):
         z = zipfile.ZipFile(io.BytesIO(_vz(_get(CDN + "/" + _package(text, "steamui_websrc_all")))))
-        for entry in z.namelist():
-            if entry.replace("\\", "/") == "steamui/sp.js":
-                return z.read(entry)
-        raise RuntimeError("steamui/sp.js not in package")
+        (_, js_entry), _ = _find_main_steamui_pair(z)
+        return z.read(js_entry)
     return _cached("sp.js", make)
+
+
+def steamui():
+    """A folder laid out like Steam's steamui/ with the files the UI patches read."""
+    text = manifest()
+    folder = os.path.join(CACHE, build(text), "steamui")
+    has_legacy = os.path.exists(os.path.join(folder, "sp.js")) and os.path.exists(os.path.join(folder, "css/sp.css"))
+    has_chunk = any(
+        os.path.exists(os.path.join(folder, "css", f[:-3] + ".css"))
+        for f in (os.listdir(folder) if os.path.isdir(folder) else [])
+        if f.startswith("chunk~") and f.endswith(".js")
+    )
+    if not (has_legacy or has_chunk):
+        z = zipfile.ZipFile(io.BytesIO(_vz(_get(CDN + "/" + _package(text, "steamui_websrc_all")))))
+        for rel, entry in _find_main_steamui_pair(z):
+            path = os.path.join(folder, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".part", "wb") as f:
+                f.write(z.read(entry))
+            os.replace(path + ".part", path)
+    return folder
 
 
 def steamclient():
@@ -95,6 +131,8 @@ if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else ""
     if what == "sp-js":
         print(sp_js())
+    elif what == "steamui":
+        print(steamui())
     elif what == "steamclient":
         print(steamclient())
     elif what == "build":
