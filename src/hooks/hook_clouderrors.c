@@ -77,6 +77,7 @@ static char *transform(const char *source, size_t len) {
     char *out = NULL;
     if (!exception && value && JSValueIsObject(context, value)) {
         JSStringRef input = JSStringCreateWithUTF8CString(source);
+        int classic_syntax = JSCheckScriptSyntax(context, input, NULL, 1, NULL);
         JSValueRef arg = JSValueMakeString(context, input);
         JSStringRelease(input);
         JSObjectRef function = JSValueToObject(context, value, &exception);
@@ -85,7 +86,7 @@ static char *transform(const char *source, size_t len) {
             if (!exception && value && JSValueIsString(context, value)) {
                 JSStringRef result = JSValueToStringCopy(context, value, &exception);
                 size_t cap = JSStringGetMaximumUTF8CStringSize(result);
-                if (!exception && JSCheckScriptSyntax(context, result, NULL, 1, &exception))
+                if (!exception && (!classic_syntax || JSCheckScriptSyntax(context, result, NULL, 1, &exception)))
                     out = malloc(cap);
                 if (out && JSStringGetUTF8CString(result, out, cap) != len + 1) {
                     free(out); out = NULL;
@@ -115,9 +116,7 @@ void sx_clouderrors_patch_installed_js(void) {
     const char *home = sx_resolve_home();
     if (!home) return;
     char path[2048], backup[2304];
-    int n = snprintf(path, sizeof(path),
-                     "%s/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamui/sp.js", home);
-    if (n < 0 || (size_t)n >= sizeof(path)) return;
+    if (sx_file_steamui_main_js(home, path, sizeof(path)) != 0) return;
     struct stat st;
     if (stat(path, &st) != 0) return;
     size_t len;

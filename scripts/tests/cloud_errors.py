@@ -54,7 +54,11 @@ int main(void) { sx_clouderrors_patch_installed_js(); return 0; }
     hidden = run(True)
     assert hidden != original and len(hidden) == len(original)
     assert hidden.count(b'\r\n') == original.count(b'\r\n')
-    subprocess.run(['node', '--check', str(target)], check=True)
+    check_path = target
+    if b'export{' in original[-4096:] or b'import{' in original[:4096]:
+        check_path = root / 'check.mjs'
+        check_path.write_bytes(hidden)
+    subprocess.run(['node', '--check', str(check_path)], check=True)
     assert run(True) == hidden
     assert run(False) == original
 
@@ -78,8 +82,10 @@ int main(void) { sx_clouderrors_patch_installed_js(); return 0; }
     assert not re.search(r'case\s+[\w$.]+:return\s+[\w$]+\(\)\.(CloudError|CloudOutOfDate);', hidden_text), 'sidebar Cloud colors must be removed'
     assert re.search(r'ShowCloudIssueDialog\([^)]*\)\{if\([\w$]+==="cloudconflict"\|\|[\w$]+==="syncfailed"\)[\w$]+\("IgnoreCloud"\)', hidden_text), 'launch dialog must continue without prompting'
     for name in ['Cloud Sync Failure', 'Cloud Sync Conflict']:
-        pos = hidden_text.index('strTest:"' + name + '"')
-        record = hidden_text[hidden_text.rfind(']:{', 0, pos):pos]
+        m = re.search(r'strTest:[\'"`]' + re.escape(name) + r'[\'"`]', hidden_text)
+        assert m, name
+        pos = m.start()
+        record = hidden_text[hidden_text.rfind(':{', 0, pos):pos]
         assert 'fnTray:null' in record and 'showToast:!1' in record and 'playSound:!1' in record, name
     assert hidden_text.count('return null;') > original.decode().count('return null;'), 'Cloud play-bar column must collapse on errors'
     if old_shape:  # exact render-function checks written against the original minified names
