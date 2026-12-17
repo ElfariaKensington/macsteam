@@ -55,8 +55,15 @@ int main(int argc, char **argv) {
     of_start("game", &game);
     assert(game == 105600 && of_session().game == 105600 && !of_session().keep_id);
     assert(of_identity(of_session(), 480) == 105600);
+    // Steam touches networking right after spawn, before the game exists: must not end startup.
+    of_networking(); of_networking();
+    assert(of_identity(of_session(), 480) == 105600 && !of_session().networking);
+    assert(of_session().early_networking == 2);
+    of_identity_queried(0x09607ec4); assert(of_session().identity_seen);
     of_networking(); assert(of_identity(of_session(), 480) == 480);
-    game = 105600; of_start("game -realappid", &game); of_networking();
+    game = 105600; of_start("game", &game);
+    assert(!of_session().identity_seen && !of_session().early_networking); // per-launch state resets
+    game = 105600; of_start("game -realappid", &game); of_identity_queried(0x09607ec4); of_networking();
     assert(of_identity(of_session(), 480) == 105600);
     game = 413150; of_start("game", &game);
     assert(game == 413150 && !of_session().game); // Apps alone never enable routing.
@@ -152,12 +159,34 @@ int main(int argc, char **argv) {
     IPCBuffer out = {.bytes=response, .capacity=32};
     *of_identity_hook.original = (void *)reply_id; network_original = no_reply;
     OFDispatch utils = (OFDispatch)of_identity_hook.replacement;
+    assert(network_hook(NULL, &in, NULL, NULL) == 37); // launch-time noise before the game exists
+    assert(!of_session().networking);
     assert(utils(NULL, &in, &out, NULL) == 31);
     memcpy(&observed, response+1, 4); assert(observed == 105600);
     assert(network_hook(NULL, &in, NULL, NULL) == 37);
     out.written = out.extent = 0;
     utils(NULL, &in, &out, NULL);
     memcpy(&observed, response+1, 4); assert(observed == 480);
+    // Same startup/networking flow with the GetAppID id of Steam build 1794536281 and 1797451042.
+    uint32_t newer_ids[] = {0x09607ec2, 0x09607ec0};
+    for (size_t i = 0; i < 2; ++i) {
+        method = newer_ids[i]; memcpy(request, &method, 4);
+        game = 105600; of_start("game", &game);
+        assert(network_hook(NULL, &in, NULL, NULL) == 37 && !of_session().networking);
+        out.written = out.extent = 0;
+        utils(NULL, &in, &out, NULL);
+        memcpy(&observed, response+1, 4); assert(observed == 105600);
+        assert(network_hook(NULL, &in, NULL, NULL) == 37 && of_session().networking);
+        out.written = out.extent = 0;
+        utils(NULL, &in, &out, NULL);
+        memcpy(&observed, response+1, 4); assert(observed == 480);
+    }
+    method = 0x1234abcd; memcpy(request, &method, 4); // unrelated methods stay untouched
+    game = 105600; of_start("game", &game);
+    out.written = out.extent = 0;
+    utils(NULL, &in, &out, NULL);
+    memcpy(&observed, response+1, 4); assert(observed == 480 && !of_session().identity_seen);
+    method = 0x09607ec4; memcpy(request, &method, 4);
     in.cursor = -1; assert(!readable(&in, 4)); in.cursor = 0;
     in.extent = 5; assert(!readable(&in, 4));
     of_ready = false;
