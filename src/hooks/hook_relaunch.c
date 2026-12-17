@@ -7,20 +7,19 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <limits.h>
+#include <unistd.h>
+#include <stdatomic.h>
 
-extern int DobbyHook(void *address, void *replace_call, void **origin_call);
-extern void *DobbySymbolResolver(const char *image_name, const char *symbol_name);
+#define DYLD_INTERPOSE(_replacement, _replacee) \
+    __attribute__((used)) static struct { \
+        const void *replacement; \
+        const void *replacee; \
+    } _interpose_##_replacee __attribute__((section("__DATA,__interpose"))) = { \
+        (const void *)(uintptr_t)&_replacement, \
+        (const void *)(uintptr_t)&_replacee \
+    }
 
-typedef int (*fn_execv)(const char *path, char *const argv[]);
-typedef int (*fn_execve)(const char *path, char *const argv[], char *const envp[]);
-typedef int (*fn_posix_spawn)(pid_t *pid, const char *path,
-                              const posix_spawn_file_actions_t *fa,
-                              const posix_spawnattr_t *attr,
-                              char *const argv[], char *const envp[]);
-
-static fn_execv        orig_execv        = NULL;
-static fn_execve       orig_execve       = NULL;
-static fn_posix_spawn  orig_posix_spawn  = NULL;
+static _Atomic int g_relaunch_active = 0;
 
 #define SX_LAUNCHER_APP    "/Applications/macSteam.app"
 
@@ -129,27 +128,31 @@ static void trace_exec(const char *api, const char *path, char *const argv[], ch
 }
 
 static int hook_execv(const char *path, char *const argv[]) {
+    if (!atomic_load_explicit(&g_relaunch_active, memory_order_relaxed))
+        return execv(path, argv);
     trace_exec("execv", path, argv, NULL);
     char **nv = maybe_rewrite(argv);
     if (nv) {
-        int rc = orig_execv(path, nv);
+        int rc = execv(path, nv);
         free_rewrite(nv);
         return rc;
     }
-    return orig_execv(path, argv);
+    return execv(path, argv);
 }
 
 static int hook_execve(const char *path, char *const argv[], char *const envp[]) {
+    if (!atomic_load_explicit(&g_relaunch_active, memory_order_relaxed))
+        return execve(path, argv, envp);
     trace_exec("execve", path, argv, envp);
     char **nv = maybe_rewrite(argv);
     if (nv) {
-        int rc = orig_execve(path, nv, envp);
+        int rc = execve(path, nv, envp);
         free_rewrite(nv);
         return rc;
     }
     char **clean_env = target_keeps_insert(path) ? NULL : strip_dyld_insert(envp);
-    int rc = orig_execve(path, argv,
-                         clean_env ? (char *const *)clean_env : envp);
+    int rc = execve(path, argv,
+                    clean_env ? (char *const *)clean_env : envp);
     free(clean_env);
     return rc;
 }
@@ -158,37 +161,27 @@ static int hook_posix_spawn(pid_t *pid, const char *path,
                             const posix_spawn_file_actions_t *fa,
                             const posix_spawnattr_t *attr,
                             char *const argv[], char *const envp[]) {
+    if (!atomic_load_explicit(&g_relaunch_active, memory_order_relaxed))
+        return posix_spawn(pid, path, fa, attr, argv, envp);
     trace_exec("posix_spawn", path, argv, envp);
     char **nv = maybe_rewrite(argv);
     if (nv) {
-        int rc = orig_posix_spawn(pid, path, fa, attr, nv, envp);
+        int rc = posix_spawn(pid, path, fa, attr, nv, envp);
         free_rewrite(nv);
         return rc;
     }
     char **clean_env = target_keeps_insert(path) ? NULL : strip_dyld_insert(envp);
-    int rc = orig_posix_spawn(pid, path, fa, attr, argv,
-                              clean_env ? (char *const *)clean_env : envp);
+    int rc = posix_spawn(pid, path, fa, attr, argv,
+                         clean_env ? (char *const *)clean_env : envp);
     free(clean_env);
     return rc;
 }
 
-static void hook_one(const char *sym, void *repl, void **orig) {
-    void *addr = DobbySymbolResolver("libsystem_kernel.dylib", sym);
-    if (!addr)
-        addr = DobbySymbolResolver(NULL, sym);
-    if (!addr) {
-        SX_WARN("[relaunch] could not resolve %s", sym);
-        return;
-    }
-    int rc = DobbyHook(addr, repl, orig);
-    if (rc == 0)
-        SX_LOG("[relaunch] hooked %s @ %p", sym, addr);
-    else
-        SX_WARN("[relaunch] DobbyHook(%s) failed rc=%d", sym, rc);
-}
+DYLD_INTERPOSE(hook_execv, execv);
+DYLD_INTERPOSE(hook_execve, execve);
+DYLD_INTERPOSE(hook_posix_spawn, posix_spawn);
 
 void sx_hooks_relaunch_install(void) {
-    hook_one("execv",       (void *)hook_execv,       (void **)&orig_execv);
-    hook_one("execve",      (void *)hook_execve,      (void **)&orig_execve);
-    hook_one("posix_spawn", (void *)hook_posix_spawn, (void **)&orig_posix_spawn);
+    atomic_store_explicit(&g_relaunch_active, 1, memory_order_release);
+    SX_LOG("[relaunch] DYLD_INTERPOSE active for execv/execve/posix_spawn");
 }
