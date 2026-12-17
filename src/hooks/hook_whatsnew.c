@@ -83,6 +83,8 @@ static int should_patch(const char *path) {
 static const char *FINGERPRINTS[] = {
     "linear-gradient(to top, #171d25",
     "padding:8px 0px 16px;display:flex;flex-direction:column;gap:24px",
+    "linear-gradient(#2d333c 20%,#171d25 100%);height:324px",
+    "flex-direction:column;gap:24px;padding:8px 0 16px;display:flex",
 };
 static const char INJECT[] = ";display:none!important";
 
