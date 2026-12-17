@@ -88,9 +88,16 @@ int main(int argc, char **argv) {
     probe = root / 'harness'
     subprocess.run(CFLAGS + ['-I' + tmp, '-framework', 'JavaScriptCore', '-o', str(probe), str(harness),
                              *(str(repo / s) for s in SRC if 'hook_steamui' not in s)], check=True)
+    if (steamui / 'sp.js').exists():
+        js_rel, css_rel = 'sp.js', 'css/sp.css'
+    else:
+        chunks = sorted(p.name for p in steamui.glob('chunk~*.js') if (steamui / 'css' / (p.stem + '.css')).exists())
+        assert chunks, 'no sp.js or chunk~*.js + css pair in ' + str(steamui)
+        js_rel, css_rel = chunks[0], 'css/' + Path(chunks[0]).stem + '.css'
+
     cloud_out = root / 'cloud.js'
     env = dict(os.environ, HOME=str(root / 'home'))
-    lines = subprocess.run([str(probe), str(steamui / 'sp.js'), str(steamui / 'css/sp.css'), str(cloud_out)],
+    lines = subprocess.run([str(probe), str(steamui / js_rel), str(steamui / css_rel), str(cloud_out)],
                            env=env, stdout=subprocess.PIPE, text=True, check=True).stdout.splitlines()
     result = {}
     for line in lines:
@@ -99,15 +106,22 @@ int main(int argc, char **argv) {
     for key in KEYS:
         check(bool(result.get(('key', key))) and result.get(('key', key)) != 'key',
               'CSS key %s resolves to one class (%s)' % (key, result.get(('key', key), '?')))
-        check(result.get(('styled', key)) == '1', 'sp.css styles the %s class' % key)
+        check(result.get(('styled', key)) == '1', '%s styles the %s class' % (css_rel, key))
     check(result.get('idempotent') == '1', 'hide rule is appended once and only once')
-    check(result.get('cloud') == '1', 'cloud_errors.js recognizes sp.js')
+    check(result.get('cloud') == '1', 'cloud_errors.js recognizes ' + js_rel)
     if cloud_out.exists():
         node = shutil.which('node')
         if node:
-            parsed = subprocess.run([node, '-e', 'new Function(require("fs").readFileSync(process.argv[1],"utf8"))',
-                                     str(cloud_out)], capture_output=True, text=True)
-            check(parsed.returncode == 0, 'Cloud-patched sp.js parses' + (': ' + parsed.stderr[-300:] if parsed.returncode else ''))
+            raw_cloud = cloud_out.read_bytes()
+            is_esm = b'export{' in raw_cloud[-4096:] or b'import{' in raw_cloud[:4096]
+            if is_esm:
+                mjs = root / 'cloud.mjs'
+                mjs.write_bytes(raw_cloud)
+                parsed = subprocess.run([node, '--check', str(mjs)], capture_output=True, text=True)
+            else:
+                parsed = subprocess.run([node, '-e', 'new Function(require("fs").readFileSync(process.argv[1],"utf8"))',
+                                         str(cloud_out)], capture_output=True, text=True)
+            check(parsed.returncode == 0, 'Cloud-patched %s parses' % js_rel + (': ' + parsed.stderr[-300:] if parsed.returncode else ''))
         text = cloud_out.read_text(errors='replace')
         check('"IgnorePendingCloudSessions");else' in text, 'launch dialog continues without asking')
 
@@ -151,28 +165,28 @@ int main(int argc, char **argv) { copy(argv[1], argv[2], 0); copy(argv[3], argv[
 ''')
     ui = root / 'Steam.AppBundle/steamui'
     (ui / 'css').mkdir(parents=True)
-    shutil.copyfile(steamui / 'sp.js', ui / 'sp.js')
-    shutil.copyfile(steamui / 'css/sp.css', ui / 'css/sp.css')
+    shutil.copyfile(steamui / js_rel, ui / js_rel)
+    shutil.copyfile(steamui / css_rel, ui / css_rel)
     support = root / 'home/Library/Application Support/macsteam'
     support.mkdir(parents=True, exist_ok=True)
     (support / 'config.yaml').write_text('HideWhatsNew: yes\nHideCloudErrors: yes\n')
-    original_js, original_css = (ui / 'sp.js').read_bytes(), (ui / 'css/sp.css').read_bytes()
+    original_js, original_css = (ui / js_rel).read_bytes(), (ui / css_rel).read_bytes()
     for name in ('Steam Helper', 'Steam Helper GPU'):
         exe = root / name
         subprocess.run(['clang', '-o', str(exe), str(reader_c)], check=True)
         js_out, css_out = root / (name + '.js'), root / (name + '.css')
-        subprocess.run([str(exe), str(ui / 'sp.js'), str(js_out), str(ui / 'css/sp.css'), str(css_out)],
+        subprocess.run([str(exe), str(ui / js_rel), str(js_out), str(ui / css_rel), str(css_out)],
                        env=dict(env, DYLD_INSERT_LIBRARIES='%s:%s' % (lib, outer)), check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         js, css = js_out.read_bytes(), css_out.read_bytes()
         if name == 'Steam Helper':
             check(js.endswith(b'/*outer*/') and js[:-9] == cloud_out.read_bytes() if cloud_out.exists() else False,
-                  'Steam Helper: sp.js is Cloud-patched and the outer library still sees the patch')
-            check(b'/* macsteam */' in css and css.startswith(original_css), 'Steam Helper: sp.css gets the hide rule')
+                  'Steam Helper: %s is Cloud-patched and the outer library still sees the patch' % js_rel)
+            check(b'/* macsteam */' in css and css.startswith(original_css), 'Steam Helper: %s gets the hide rule' % css_rel)
         else:
             check(js == original_js + b'/*outer*/' and css == original_css,
                   'other processes get the original files')
-    check((ui / 'sp.js').read_bytes() == original_js and (ui / 'css/sp.css').read_bytes() == original_css,
+    check((ui / js_rel).read_bytes() == original_js and (ui / css_rel).read_bytes() == original_css,
           'files on disk are untouched')
 
 if failures:

@@ -32,6 +32,7 @@ char *sx_steamui_cloud_transform(const char *source, size_t len, size_t *out_len
 
     if (!exception && value && JSValueIsObject(context, value)) {
         JSStringRef input = JSStringCreateWithUTF8CString(source);
+        int classic_syntax = JSCheckScriptSyntax(context, input, NULL, 1, NULL);
         JSValueRef arg = JSValueMakeString(context, input);
         JSStringRelease(input);
 
@@ -41,7 +42,7 @@ char *sx_steamui_cloud_transform(const char *source, size_t len, size_t *out_len
             if (!exception && value && JSValueIsString(context, value)) {
                 JSStringRef result = JSValueToStringCopy(context, value, &exception);
                 if (!exception && result) {
-                    if (JSCheckScriptSyntax(context, result, NULL, 1, &exception)) {
+                    if (!classic_syntax || JSCheckScriptSyntax(context, result, NULL, 1, &exception)) {
                         size_t cap = JSStringGetMaximumUTF8CStringSize(result);
                         if (cap > 1) {
                             out = malloc(cap);

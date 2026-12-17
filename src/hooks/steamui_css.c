@@ -34,6 +34,126 @@ static const char *find_key_needle(const char *hay, size_t hay_len,
     return NULL;
 }
 
+static int lookup_var_hash(const char *js, size_t len, const char *ident, size_t ilen,
+                           char out[64]) {
+    if (!ident || ilen == 0 || ilen > 48)
+        return 0;
+    const char *end = js + len;
+    const char *cur = js + 1;
+    while (cur < end) {
+        const char *hit = memmem(cur, (size_t)(end - cur), ident, ilen);
+        if (!hit)
+            return 0;
+        char prev = hit[-1];
+        if ((prev == ',' || prev == ' ' || prev == ';') &&
+            (size_t)(end - hit) > ilen + 3 &&
+            hit[ilen] == '=' && (hit[ilen + 1] == '`' || hit[ilen + 1] == '"' || hit[ilen + 1] == '\'')) {
+            char q = hit[ilen + 1];
+            const char *hs = hit + ilen + 2;
+            const char *h = hs;
+            while (h < end && (size_t)(h - hs) <= 63 && is_css_ident_char((unsigned char)*h))
+                h++;
+            size_t hlen = (size_t)(h - hs);
+            if (hlen >= 4 && hlen <= 63 && h < end && *h == q) {
+                memcpy(out, hs, hlen);
+                out[hlen] = '\0';
+                return 1;
+            }
+        }
+        cur = hit + 1;
+    }
+    return 0;
+}
+
+static int resolve_token_or_literal(const char *js, size_t len, const char *tok, size_t tlen,
+                                    char out[64]) {
+    if (tlen >= 6 && (tok[0] == '`' || tok[0] == '"' || tok[0] == '\'') && tok[tlen - 1] == tok[0]) {
+        size_t hlen = tlen - 2;
+        if (hlen >= 4 && hlen <= 63) {
+            for (size_t i = 0; i < hlen; i++) {
+                if (!is_css_ident_char((unsigned char)tok[1 + i]))
+                    return 0;
+            }
+            memcpy(out, tok + 1, hlen);
+            out[hlen] = '\0';
+            return 1;
+        }
+        return 0;
+    }
+    return lookup_var_hash(js, len, tok, tlen, out);
+}
+
+// Extract the second argument of `className:<fn>(<arg1>,<arg2>)` searching backward from `anchor`.
+static int resolve_second_class_before(const char *js, size_t len, const char *anchor,
+                                       size_t max_back, char out[64]) {
+    size_t back = (size_t)(anchor - js) < max_back ? (size_t)(anchor - js) : max_back;
+    const char *lo = anchor - back;
+    for (const char *p = anchor; p >= lo + 10; p--) {
+        if (memcmp(p, "className:", 10) != 0)
+            continue;
+        const char *q = p + 10;
+        const char *open = memchr(q, '(', (size_t)(anchor - q));
+        if (!open || open > q + 16)
+            continue;
+        const char *comma = memchr(open + 1, ',', (size_t)(anchor - open - 1));
+        if (!comma)
+            continue;
+        const char *close = memchr(comma + 1, ')', (size_t)(anchor - comma - 1));
+        if (!close || close <= comma + 1)
+            continue;
+        if (resolve_token_or_literal(js, len, comma + 1, (size_t)(close - (comma + 1)), out))
+            return 1;
+    }
+    return 0;
+}
+
+// Resolve inlined Vite/Rolldown CSS class hashes via stable localization anchors.
+static int resolve_vite_key(const char *js, size_t len, const char *key, char out[64]) {
+    if (strcmp(key, "OldSharingWarning") == 0) {
+        const char *a = memmem(js, len, "#FamilyGroup_OldSharingWarning", 30);
+        return a ? resolve_second_class_before(js, len, a, 256, out) : 0;
+    }
+    if (strcmp(key, "SharedLibrary") == 0) {
+        const char *warn = memmem(js, len, "#FamilyGroup_OldSharingWarning", 30);
+        if (!warn)
+            return 0;
+        size_t back = (size_t)(warn - js) < 600 ? (size_t)(warn - js) : 600;
+        const char *a = memmem(warn - back, back, "#AppProperties_ChoosePreferredLender", 36);
+        return a ? resolve_second_class_before(js, len, a, 256, out) : 0;
+    }
+    if (strcmp(key, "LibraryHomeWhatsNew") == 0) {
+        const char *cur = js, *end = js + len;
+        while (cur < end) {
+            const char *a = memmem(cur, (size_t)(end - cur), "#LibraryHome_NewUpdates", 23);
+            if (!a)
+                return 0;
+            if (resolve_second_class_before(js, len, a, 256, out))
+                return 1;
+            cur = a + 23;
+        }
+        return 0;
+    }
+    if (strcmp(key, "UpdatesContainer") == 0) {
+        const char *a = memmem(js, len, "#LibraryHome_WhatsNew_Empty", 27);
+        if (!a)
+            return 0;
+        size_t back = (size_t)(a - js) < 512 ? (size_t)(a - js) : 512;
+        const char *lo = a - back;
+        for (const char *p = a; p >= lo + 10; p--) {
+            if (memcmp(p, "className:", 10) != 0)
+                continue;
+            const char *q = p + 10;
+            const char *comma = memchr(q, ',', (size_t)(a - q));
+            if (!comma || (size_t)(a - comma) < 11 || memcmp(comma, ",children:[", 11) != 0)
+                continue;
+            if (resolve_token_or_literal(js, len, q, (size_t)(comma - q), out))
+                return 1;
+        }
+        return 0;
+    }
+    return 0;
+}
+
 int sx_steamui_resolve_keys(const char *js, size_t len,
                             const char *const *keys, size_t n,
                             char hashes[][64]) {
@@ -101,6 +221,8 @@ int sx_steamui_resolve_keys(const char *js, size_t len,
 
         if (matches > 0 && !conflict) {
             memcpy(hashes[k], found, found_len + 1);
+            resolved++;
+        } else if (matches == 0 && resolve_vite_key(js, len, key, hashes[k])) {
             resolved++;
         } else if (matches == 0) {
             SX_WARN("steamui: CSS key '%s' unresolved (0 occurrences)", key);

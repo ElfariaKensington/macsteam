@@ -238,14 +238,18 @@ static uintptr_t resolve_map_clear(uintptr_t wrapper, size_t *map_offset, uintpt
     if (!destructor) return 0;
     for (size_t off = 0; off < 0x60; off += 4) {
         uint32_t store = *(uint32_t *)(destructor + off);
-        // STR Xvtable, [X0], #mapOffset, followed immediately by BL clear(map).
-        if ((store & 0xFFE00FE0) != 0xF8000400 || off < 8) continue;
+        if (off < 8) continue;
+        // Legacy Steam: STR Xvtable, [X0], #mapOffset followed by BL clear(map).
+        // Steam 1797451042+: STR Xvtable, [X0] followed by BL ClearMap(this) (offset 0).
+        int post_idx = (store & 0xFFE00FE0) == 0xF8000400;
+        int plain_str = (store & 0xFFFFFFE0) == 0xF9000000;
+        if (!post_idx && !plain_str) continue;
         uintptr_t table = decode_adrp_add(destructor + off - 8);
         uint32_t table_reg = *(uint32_t *)(destructor + off - 4) & 31;
         if (!table || (store & 31) != table_reg) continue;
-        unsigned offset = (store >> 12) & 0x1FF;
+        unsigned offset = post_idx ? ((store >> 12) & 0x1FF) : 0;
         uintptr_t clear = branch_target(destructor + off + 4);
-        if (offset == 0 || offset >= 128 || offset % sizeof(void *) || !clear) continue;
+        if ((post_idx && (offset == 0 || offset >= 128 || offset % sizeof(void *))) || !clear) continue;
         *map_offset = offset;
         *vtable = table;
         return clear;

@@ -8,6 +8,7 @@
 #include "../util/log.h"
 
 #include <crt_externs.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -100,8 +101,8 @@ static int should_inspect_path(const char *path, int *is_css, int *is_sp_js) {
         const char *base = strrchr(path, '/');
         base = base ? base + 1 : path;
         *is_css = 0;
-        *is_sp_js = (strcmp(base, "sp.js") == 0);
-        return 1;
+        *is_sp_js = (strcmp(base, "sp.js") == 0 || strncmp(base, "chunk~", 6) == 0);
+        return *is_sp_js;
     }
     return 0;
 }
@@ -212,6 +213,68 @@ typedef struct {
 static pthread_mutex_t g_keys_mu = PTHREAD_MUTEX_INITIALIZER;
 static sx_key_cache_t g_key_cache;
 
+static int find_main_js_in_dir(const char *css_path, const char *ui_dir, size_t dir_len,
+                               char sp_path[2048], struct stat *disk_st) {
+    // 1. Legacy sp.js
+    if (dir_len + 6 <= 2048) {
+        memcpy(sp_path, ui_dir, dir_len);
+        memcpy(sp_path + dir_len, "sp.js", 6);
+        if (stat(sp_path, disk_st) == 0 && S_ISREG(disk_st->st_mode))
+            return 1;
+    }
+
+    // 2. Vite chunk with matching stem: steamui/css/chunk~<hash>.css -> steamui/chunk~<hash>.js
+    const char *css_base = strrchr(css_path, '/');
+    css_base = css_base ? css_base + 1 : css_path;
+    size_t blen = strlen(css_base);
+    if (blen > 10 && strncmp(css_base, "chunk~", 6) == 0 && strcmp(css_base + blen - 4, ".css") == 0) {
+        size_t stem = blen - 4;
+        if (dir_len + stem + 4 <= 2048) {
+            memcpy(sp_path, ui_dir, dir_len);
+            memcpy(sp_path + dir_len, css_base, stem);
+            memcpy(sp_path + dir_len + stem, ".js", 4);
+            if (stat(sp_path, disk_st) == 0 && S_ISREG(disk_st->st_mode))
+                return 1;
+        }
+    }
+
+    // 3. Fallback: scan steamui/ for the largest chunk~*.js containing ShowCloudIssueDialog(
+    char dir_buf[2048];
+    if (dir_len >= sizeof(dir_buf))
+        return 0;
+    memcpy(dir_buf, ui_dir, dir_len);
+    dir_buf[dir_len] = '\0';
+    DIR *d = opendir(dir_buf);
+    if (!d)
+        return 0;
+    struct dirent *ent;
+    int found = 0;
+    while ((ent = readdir(d)) != NULL) {
+        const char *name = ent->d_name;
+        size_t nl = strlen(name);
+        if (nl < 10 || strncmp(name, "chunk~", 6) != 0 || strcmp(name + nl - 3, ".js") != 0)
+            continue;
+        if (dir_len + nl + 1 > 2048)
+            continue;
+        memcpy(sp_path, ui_dir, dir_len);
+        memcpy(sp_path + dir_len, name, nl + 1);
+        if (stat(sp_path, disk_st) != 0 || !S_ISREG(disk_st->st_mode) || disk_st->st_size < (1024 * 1024))
+            continue;
+        size_t flen = 0;
+        char *buf = read_chained_file(sp_path, &flen);
+        if (!buf)
+            continue;
+        int match = memmem(buf, flen, "ShowCloudIssueDialog(", 21) != NULL;
+        free(buf);
+        if (match) {
+            found = 1;
+            break;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
 static size_t get_css_hashes(const char *css_path, char out_hashes[4][64]) {
     const char *ui = strstr(css_path, "/steamui/");
     if (!ui)
@@ -219,13 +282,8 @@ static size_t get_css_hashes(const char *css_path, char out_hashes[4][64]) {
 
     size_t dir_len = (size_t)(ui - css_path) + 9; // includes "/steamui/"
     char sp_path[2048];
-    if (dir_len + 6 > sizeof(sp_path))
-        return 0;
-    memcpy(sp_path, css_path, dir_len);
-    memcpy(sp_path + dir_len, "sp.js", 6);
-
     struct stat disk_st;
-    if (stat(sp_path, &disk_st) != 0)
+    if (!find_main_js_in_dir(css_path, css_path, dir_len, sp_path, &disk_st))
         return 0;
 
     pthread_mutex_lock(&g_keys_mu);
@@ -307,7 +365,8 @@ static int try_serve_inner(const char *path, int oflag, int is_css, int is_sp_js
             patched = sx_steamui_css_hide(raw, raw_len, ptrs, count, &patched_len);
         }
     } else if (is_sp_js && g_hide_cloud_errors) {
-        patched = sx_steamui_cloud_transform(raw, raw_len, &patched_len);
+        if (memmem(raw, raw_len, "ShowCloudIssueDialog(", 21) != NULL)
+            patched = sx_steamui_cloud_transform(raw, raw_len, &patched_len);
     }
 
     free(raw);
