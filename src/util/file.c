@@ -6,13 +6,15 @@
 #include <string.h>
 #include <unistd.h>
 #include <pwd.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 uint8_t *sx_slurp_file(const char *path, size_t *out_len) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
     long sz = ftell(f);
-    if (sz <= 0 || sz > (16 * 1024 * 1024)) { fclose(f); return NULL; }
+    if (sz <= 0 || sz > (32 * 1024 * 1024)) { fclose(f); return NULL; }
     rewind(f);
 
     uint8_t *buf = (uint8_t *)malloc((size_t)sz);
@@ -83,4 +85,54 @@ void sx_macsteam_support_path(char *buf, size_t bufsz, const char *home, const c
         snprintf(buf, bufsz, "%s/Library/Application Support/macsteam/%s", home, rel);
     else
         snprintf(buf, bufsz, "%s/Library/Application Support/macsteam", home);
+}
+
+int sx_file_steamui_main_js(const char *home, char *buf, size_t bufsz) {
+    if (!home || !buf || bufsz == 0) return -1;
+
+    char dir[2048];
+    int dn = snprintf(dir, sizeof(dir),
+                      "%s/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamui",
+                      home);
+    if (dn < 0 || (size_t)dn >= sizeof(dir)) return -1;
+
+    // Legacy Steam builds ship a single steamui/sp.js bundle.
+    int n = snprintf(buf, bufsz, "%s/sp.js", dir);
+    struct stat st;
+    if (n > 0 && (size_t)n < bufsz && stat(buf, &st) == 0 && S_ISREG(st.st_mode))
+        return 0;
+
+    // Steam 1797451042+ splits steamui into Vite/Rolldown chunk~<hash>.js bundles.
+    DIR *d = opendir(dir);
+    if (!d) return -1;
+
+    static const char kAnchor[] = "ShowCloudIssueDialog(";
+    const size_t kAnchorLen = sizeof(kAnchor) - 1;
+    int found = -1;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        const char *name = ent->d_name;
+        size_t nl = strlen(name);
+        if (nl < 10 || strncmp(name, "chunk~", 6) != 0 || strcmp(name + nl - 3, ".js") != 0)
+            continue;
+        char candidate[2304];
+        int cn = snprintf(candidate, sizeof(candidate), "%s/%s", dir, name);
+        if (cn < 0 || (size_t)cn >= sizeof(candidate)) continue;
+        if (stat(candidate, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < (1024 * 1024))
+            continue;
+        size_t flen = 0;
+        uint8_t *data = sx_slurp_file(candidate, &flen);
+        if (!data) continue;
+        int match = memmem(data, flen, kAnchor, kAnchorLen) != NULL;
+        free(data);
+        if (match) {
+            if ((size_t)cn < bufsz) {
+                memcpy(buf, candidate, (size_t)cn + 1);
+                found = 0;
+            }
+            break;
+        }
+    }
+    closedir(d);
+    return found;
 }

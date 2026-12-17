@@ -73,7 +73,13 @@ def sp_js():
         for entry in z.namelist():
             if entry.replace("\\", "/") == "steamui/sp.js":
                 return z.read(entry)
-        raise RuntimeError("steamui/sp.js not in package")
+        for entry in z.namelist():
+            norm = entry.replace("\\", "/")
+            if norm.startswith("steamui/chunk~") and norm.endswith(".js"):
+                data = z.read(entry)
+                if b"ShowCloudIssueDialog(" in data:
+                    return data
+        raise RuntimeError("steamui/sp.js (or main steamui chunk) not in package")
     return _cached("sp.js", make)
 
 

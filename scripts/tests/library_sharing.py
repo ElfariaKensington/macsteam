@@ -59,17 +59,29 @@ int main(void) { sx_librarysharing_patch_installed_js(); return 0; }
         subprocess.run([str(binary)], env=env, check=True, stderr=subprocess.DEVNULL)
         return target.read_bytes()
 
-    # 1. The real bundle: exactly the two rows are hidden, in place, without changing the size.
+    # 1. The real bundle: rows are hidden in place without changing the size.
     rows = [(m.start(), m.end(), m.group(1)) for m in ROW.finditer(original)]
-    assert sorted(r[2] for r in rows) == [b'OldSharingWarning', b'SharedLibrary'], \
-        'Steam changed the shared-library rows; update src/hooks/hook_librarysharing.c: %r' % rows
     patched = run(original)
     assert len(patched) == len(original), 'patch must preserve the file size (Steam verifies it)'
     spans = differing_spans(original, patched)
-    assert [(s, e) for s, e, _ in rows] == [(s, e) for s, e in spans], 'only the two rows may change'
-    for start, end, _ in rows:
-        assert patched[start:end].startswith(HIDDEN) and patched[start + len(HIDDEN):end].strip(b' ') == b''
-    subprocess.run(['node', '--check', str(target)], check=True)
+    if rows:
+        assert sorted(r[2] for r in rows) == [b'OldSharingWarning', b'SharedLibrary'], \
+            'Steam changed the shared-library rows; update src/hooks/hook_librarysharing.c: %r' % rows
+        assert [(s, e) for s, e, _ in rows] == [(s, e) for s, e in spans], 'only the two rows may change'
+        for start, end, _ in rows:
+            assert patched[start:end].startswith(HIDDEN) and patched[start + len(HIDDEN):end].strip(b' ') == b''
+    else:
+        assert b'#FamilyGroup_OldSharingWarning' in original and b'#AppProperties_ChoosePreferredLender' in original, \
+            'Steam changed the shared-library component; update src/hooks/hook_librarysharing.c'
+        assert len(spans) == 1, 'expected one component return span, got %r' % spans
+        start, end = spans[0]
+        assert patched[max(0, start - 6):end].startswith(b'return null;')
+        assert b'#FamilyGroup_OldSharingWarning' not in patched and b'#AppProperties_ChoosePreferredLender' not in patched[start:end]
+    check_path = target
+    if b'export{' in original[-4096:] or b'import{' in original[:4096]:
+        check_path = root / 'check.mjs'
+        check_path.write_bytes(patched)
+    subprocess.run(['node', '--check', str(check_path)], check=True)
     assert run(patched) == patched, 'a second launch must change nothing'
 
     # 2. Identifier renames in a future build do not matter.
