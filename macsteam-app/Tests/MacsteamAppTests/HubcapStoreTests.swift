@@ -309,3 +309,97 @@ final class GalleryActionTests: XCTestCase {
         XCTAssertEqual(targets, [123, 123, 123])
     }
 }
+
+final class BannerPreviewTests: XCTestCase {
+    @MainActor
+    private func checkPreview(_ grid: PosterCollectionView, initial: Int, next: Int) async throws {
+        let header = try XCTUnwrap(grid.subviews.compactMap { $0 as? GalleryHeader }.first)
+        header.loadHero = { _ in nil }
+        func shows(_ id: Int) -> Bool {
+            header.subviews.compactMap { $0 as? NSTextField }.contains {
+                !$0.isHidden && $0.stringValue.hasPrefix("App ID \(id)")
+            }
+        }
+        let item = try XCTUnwrap(grid.dataSource?.collectionView(grid,
+            itemForRepresentedObjectAt: IndexPath(item: 1, section: 0)) as? HoverPoster)
+        XCTAssertTrue(shows(initial))
+        grid.showHover(on: item, at: 1)
+        grid.clearHover()
+        try await Task.sleep(for: .milliseconds(140))
+        XCTAssertTrue(shows(initial))
+        grid.showHover(on: item, at: 1)
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertTrue(shows(next))
+        XCTAssertTrue(grid.selectionIndexPaths.isEmpty)
+        grid.clearHover()
+        XCTAssertTrue(shows(next))
+        grid.reloadData()
+        XCTAssertTrue(shows(next))
+    }
+
+    @MainActor
+    func testStoreBannerStaysAfterExit() async throws {
+        _ = NSApplication.shared
+        let store = StorePosterGrid(count: { 2 }) { index in
+            .init(id: 101 + index, name: "Game \(index)", detail: "", actionTitle: "Add",
+                  enabled: true, complete: false, action: {})
+        }
+        store.reloadData()
+        try await checkPreview(XCTUnwrap(store.documentView as? PosterCollectionView), initial: 101, next: 102)
+    }
+
+    @MainActor
+    func testInstalledPreviewPreservesSelection() async throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ConfigStore(configFile: folder.appendingPathComponent("config.yaml"), backupDir: folder)
+        try store.mutate { $0.apps = [101, 102] }
+        let gallery = LibraryGallery(list: AppCardListView(store: store))
+        let scroll = try XCTUnwrap(gallery.subviews.compactMap { $0 as? NSScrollView }.first)
+        try await checkPreview(XCTUnwrap(scroll.documentView as? PosterCollectionView), initial: 102, next: 101)
+        XCTAssertEqual(gallery.currentID, 102)
+    }
+
+    @MainActor
+    func testBannerKeepsCaptionUntilReadyAndDropsObsoleteLoads() async throws {
+        _ = NSApplication.shared
+        let header = GalleryHeader()
+        var waiting: [Int: CheckedContinuation<CGImage?, Never>] = [:]
+        header.loadHero = { id in
+            await withCheckedContinuation { waiting[id] = $0 }
+        }
+        func show(_ id: Int) async {
+            header.updateStore(id: id, name: "Game \(id)", bannerCount: 3, all: false, searching: false)
+            await Task.yield()
+        }
+        func hasTitle(_ id: Int) -> Bool {
+            header.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Game \(id)" }
+        }
+        await show(901)
+        try XCTUnwrap(waiting.removeValue(forKey: 901)).resume(returning: nil)
+        await Task.yield()
+        await show(902)
+        await show(903)
+        XCTAssertTrue(hasTitle(901))
+        try XCTUnwrap(waiting.removeValue(forKey: 903)).resume(returning: nil)
+        await Task.yield()
+        XCTAssertTrue(hasTitle(903))
+        try XCTUnwrap(waiting.removeValue(forKey: 902)).resume(returning: nil)
+        await Task.yield()
+        XCTAssertTrue(hasTitle(903))
+    }
+
+    @MainActor
+    func testStorePickerRevealAndReducedMotion() throws {
+        _ = NSApplication.shared
+        let picker = NSSegmentedControl()
+        MainViewController.revealSourcePicker(picker, reduceMotion: false)
+        let group = try XCTUnwrap(picker.layer?.animation(forKey: "storeSourceReveal") as? CAAnimationGroup)
+        XCTAssertEqual(group.animations?.count, 3)
+        XCTAssertEqual(group.duration, 0.38)
+        MainViewController.revealSourcePicker(picker, reduceMotion: true)
+        XCTAssertNil(picker.layer?.animation(forKey: "storeSourceReveal"))
+        XCTAssertEqual(picker.alphaValue, 1)
+    }
+}
