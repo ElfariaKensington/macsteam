@@ -2,7 +2,7 @@
 import AppKit
 
 final class GameReviewCell: NSTableCellView {
-    static let artInset: CGFloat = 8
+    static let artInset: CGFloat = 12
     static let artAspect: CGFloat = 460.0 / 215.0
 
     static func reuseID(for rowHeight: CGFloat) -> NSUserInterfaceItemIdentifier {
@@ -20,7 +20,7 @@ final class GameReviewCell: NSTableCellView {
     private let markerLabel = NSTextField(labelWithString: "")
 
     private let removeButton = NSButton()
-    private var hoverArea: NSTrackingArea?
+    private let markerIcon = NSImageView()
     var onRemove: (() -> Void)?
 
     init(identifier: NSUserInterfaceItemIdentifier, rowHeight: CGFloat) {
@@ -34,7 +34,7 @@ final class GameReviewCell: NSTableCellView {
 
     private func build() {
         tile.wantsLayer = true
-        tile.layer?.cornerRadius = 6
+        tile.layer?.cornerRadius = 9
         tile.layer?.masksToBounds = true
         tile.translatesAutoresizingMaskIntoConstraints = false
         tile.setContentHuggingPriority(.required, for: .horizontal)
@@ -45,12 +45,14 @@ final class GameReviewCell: NSTableCellView {
         glyph.translatesAutoresizingMaskIntoConstraints = false
         glyph.setAccessibilityElement(false)
 
+        artView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        artView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         artView.imageScaling = .scaleProportionallyUpOrDown
         artView.translatesAutoresizingMaskIntoConstraints = false
         artView.isHidden = true
         artView.setAccessibilityElement(false)
 
-        titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
         titleLabel.textColor = .labelColor
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -60,7 +62,7 @@ final class GameReviewCell: NSTableCellView {
         summaryLabel.lineBreakMode = .byTruncatingTail
         summaryLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        markerLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        markerLabel.font = .systemFont(ofSize: 13, weight: .medium)
         markerLabel.textColor = Colors.secondaryText
         markerLabel.alignment = .right
         markerLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -77,28 +79,47 @@ final class GameReviewCell: NSTableCellView {
         removeButton.action = #selector(removeClicked)
         removeButton.translatesAutoresizingMaskIntoConstraints = false
         removeButton.setContentHuggingPriority(.required, for: .horizontal)
-        removeButton.alphaValue = 0
         removeButton.toolTip = "Remove game from the review"
         removeButton.setAccessibilityLabel("Remove game")
 
         let text = NSStackView(views: [titleLabel, summaryLabel])
         text.orientation = .vertical
         text.alignment = .leading
-        text.spacing = 2
+        text.spacing = 4
         text.translatesAutoresizingMaskIntoConstraints = false
 
         tile.addSubview(glyph)
         tile.addSubview(artView)
         addSubview(tile)
         addSubview(text)
+        markerIcon.translatesAutoresizingMaskIntoConstraints = false
+        markerIcon.symbolConfiguration = .init(pointSize: 14, weight: .regular)
+        markerIcon.setAccessibilityElement(false)
+        addSubview(markerIcon)
         addSubview(markerLabel)
         addSubview(removeButton)
 
+        let preferredWidth = tile.widthAnchor.constraint(equalToConstant: tileWidth)
+        preferredWidth.priority = .init(999)
+        for label in [titleLabel, summaryLabel] {
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            label.widthAnchor.constraint(lessThanOrEqualTo: text.widthAnchor).isActive = true
+        }
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(divider)
         NSLayoutConstraint.activate([
-            tile.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            divider.heightAnchor.constraint(equalToConstant: 1),
+            divider.leadingAnchor.constraint(equalTo: text.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: trailingAnchor),
+            divider.bottomAnchor.constraint(equalTo: bottomAnchor),
+            tile.leadingAnchor.constraint(equalTo: leadingAnchor),
             tile.centerYAnchor.constraint(equalTo: centerYAnchor),
-            tile.widthAnchor.constraint(equalToConstant: tileWidth),
-            tile.heightAnchor.constraint(equalToConstant: tileHeight),
+            preferredWidth,
+            tile.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor, constant: -8),
+            tile.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.31),
+            tile.heightAnchor.constraint(equalTo: tile.widthAnchor, multiplier: 1 / Self.artAspect),
 
             glyph.centerXAnchor.constraint(equalTo: tile.centerXAnchor),
             glyph.centerYAnchor.constraint(equalTo: tile.centerYAnchor),
@@ -110,12 +131,14 @@ final class GameReviewCell: NSTableCellView {
 
             text.leadingAnchor.constraint(equalTo: tile.trailingAnchor, constant: 14),
             text.centerYAnchor.constraint(equalTo: centerYAnchor),
-            text.trailingAnchor.constraint(lessThanOrEqualTo: markerLabel.leadingAnchor, constant: -8),
+            text.trailingAnchor.constraint(equalTo: markerIcon.leadingAnchor, constant: -10),
+            markerIcon.trailingAnchor.constraint(equalTo: markerLabel.leadingAnchor, constant: -6),
+            markerIcon.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            removeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            removeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
             removeButton.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            markerLabel.trailingAnchor.constraint(equalTo: removeButton.leadingAnchor, constant: -8),
+            markerLabel.trailingAnchor.constraint(equalTo: removeButton.leadingAnchor, constant: -22),
             markerLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
 
@@ -147,8 +170,13 @@ final class GameReviewCell: NSTableCellView {
         glyph.contentTintColor = importable ? Colors.secondaryText : Colors.quiet
         summaryLabel.stringValue = summary
 
-        markerLabel.stringValue = importable ? "" : "Can’t import"
-        markerLabel.textColor = importable ? Colors.secondaryText : .secondaryLabelColor
+        titleLabel.toolTip = shown
+        summaryLabel.toolTip = summary
+        markerLabel.stringValue = importable ? "Ready" : "Skipped"
+        markerLabel.textColor = importable ? .labelColor : .secondaryLabelColor
+        markerIcon.image = NSImage(systemSymbolName: importable ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
+                                   accessibilityDescription: nil)
+        markerIcon.contentTintColor = importable ? .systemGreen : .systemOrange
 
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -158,7 +186,8 @@ final class GameReviewCell: NSTableCellView {
     func setName(_ name: String) {
         guard !name.isEmpty else { return }
         titleLabel.stringValue = name
-        setAccessibilityLabel(name)
+        titleLabel.toolTip = name
+        setAccessibilityLabel("\(name). \(summaryLabel.stringValue). \(markerLabel.stringValue).")
     }
 
     func setArt(_ image: NSImage?) {
@@ -171,35 +200,9 @@ final class GameReviewCell: NSTableCellView {
         super.prepareForReuse()
         setArt(nil)
         onRemove = nil
-        removeButton.alphaValue = 0
     }
 
     @objc private func removeClicked() {
         onRemove?()
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let existing = hoverArea { removeTrackingArea(existing) }
-        let area = NSTrackingArea(rect: bounds,
-                                  options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        hoverArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) { revealRemove(true) }
-    override func mouseExited(with event: NSEvent) { revealRemove(false) }
-
-    private func revealRemove(_ shown: Bool) {
-        let target: CGFloat = shown ? 1 : 0
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            removeButton.alphaValue = target
-            return
-        }
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.12
-            removeButton.animator().alphaValue = target
-        }
     }
 }

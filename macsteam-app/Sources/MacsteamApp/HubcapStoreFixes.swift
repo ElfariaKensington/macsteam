@@ -108,9 +108,10 @@ final class HubcapStoreFixes {
         // Check (and trigger macOS's own prompt for) write access before downloading anything.
         try SteamFixInstaller.ensureWritable(installDir: installDir)
         try await ensureSignedIn()
-        let data = try await LuaToolsFixesClient.shared.downloadFix(fixID: fixID)
+        let zipURL = try await LuaToolsFixesClient.shared.downloadFixToFile(fixID: fixID)
+        defer { try? FileManager.default.removeItem(at: zipURL) }
         let result = try await Task.detached {
-            try SteamFixInstaller.apply(zipData: data, appID: appID, fixID: fixID,
+            try SteamFixInstaller.apply(zipURL: zipURL, appID: appID, fixID: fixID,
                                         installDir: installDir)
         }.value
         return "Fix installed · \(result.modified) replaced · \(result.added) added"

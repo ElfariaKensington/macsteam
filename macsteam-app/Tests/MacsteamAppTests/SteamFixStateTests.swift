@@ -147,12 +147,12 @@ final class SteamFixStateTests: XCTestCase {
     }
 
     func testPermissionGuidancePicksThePaneThatUnblocksTheFolder() {
-        let home = "/Users/me"
+        let home = "/Users/user"
         typealias G = FileAccessGuidance
         XCTAssertEqual(G.pane(forPath: "/Volumes/Games/steamapps/common/X", home: home), .filesAndFolders)
-        XCTAssertEqual(G.pane(forPath: "/Users/me/Downloads/Games/X", home: home), .filesAndFolders)
-        XCTAssertEqual(G.pane(forPath: "/Users/me/Library/Application Support/Steam/steamapps/common/X.app/Contents", home: home), .appBundles)
-        XCTAssertEqual(G.pane(forPath: "/Users/me/Library/Application Support/Steam/steamapps/common/X", home: home), .fullDiskAccess)
+        XCTAssertEqual(G.pane(forPath: "/Users/user/Downloads/Games/X", home: home), .filesAndFolders)
+        XCTAssertEqual(G.pane(forPath: "/Users/user/Library/Application Support/Steam/steamapps/common/X.app/Contents", home: home), .appBundles)
+        XCTAssertEqual(G.pane(forPath: "/Users/user/Library/Application Support/Steam/steamapps/common/X", home: home), .fullDiskAccess)
         XCTAssertTrue(G.explanation(forPath: "/Volumes/Games/X").contains("Files & Folders"))
         XCTAssertEqual(G.Pane.fullDiskAccess.url.absoluteString,
                        "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")

@@ -1,488 +1,84 @@
-// Browse the public LuaTools Denuvo fix catalog. Downloads stay on lua.tools
-// because they require a lua.tools/Discord session.
 import AppKit
-import Foundation
 
 @MainActor
 final class FixesViewController: NSViewController {
+    private let maximumSize: NSSize
+    private let appID: Int
+    private let name: String
     private let store: ConfigStore
     private let onConfigChanged: () -> Void
-    private let client = LuaToolsFixesClient.shared
+    private let status = CatalogEmptyState(symbol: "cross.case", prompt: "Loading fixes…", hint: "")
+    private var detail: LuaToolsFixDetailViewController?
+    private var request: Task<Void, Never>?
 
-    private var statusIcon: NSImageView!
-    private var statusLabel: NSTextField!
-    private var spinner: NSProgressIndicator!
-    private var refreshButton: NSButton!
-    private var openWebButton: NSButton!
-    private var searchField: NSSearchField!
-    private var tagPopup: NSPopUpButton!
-    private var myGamesButton: NSButton!
-    private var countLabel: NSTextField!
-    private var tableView: NSTableView!
-    private var tableScroll: NSScrollView!
-    private var emptyLabel: NSTextField!
-
-    private var allGames: [LuaToolsFixGame] = []
-    private var tags: [LuaToolsFixTag] = []
-    private var games: [LuaToolsFixGame] = []
-    private var isLoading = false
-    private var isLoadingDetail = false
-    private var loadTask: Task<Void, Never>?
-
-    init(store: ConfigStore, onConfigChanged: @escaping () -> Void) {
+    init(appID: Int, name: String, store: ConfigStore, parent: NSWindow,
+         onConfigChanged: @escaping () -> Void) {
+        self.appID = appID
+        self.name = name
         self.store = store
         self.onConfigChanged = onConfigChanged
+        maximumSize = NSSize(width: min(808, parent.frame.width - 40),
+                             height: min(624, parent.contentLayoutRect.height - 24))
         super.init(nibName: nil, bundle: nil)
+        preferredContentSize = NSSize(width: min(472, maximumSize.width), height: 202)
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 690, height: 520))
-        let m = Metrics.paneMargin
-
-        statusIcon = NSImageView()
-        statusIcon.symbolConfiguration = .init(pointSize: 14, weight: .regular)
-        statusIcon.setAccessibilityElement(false)
-        statusIcon.image = NSImage(systemSymbolName: StatusTone.neutral.symbol,
-                                   accessibilityDescription: nil)
-        statusIcon.contentTintColor = StatusTone.neutral.color
-
-        statusLabel = NSTextField(labelWithString: "Loading LuaTools fixes…")
-        statusLabel.font = Typography.body
-        statusLabel.textColor = Colors.secondaryText
-        statusLabel.lineBreakMode = .byTruncatingTail
-        statusLabel.maximumNumberOfLines = 1
-
-        spinner = NSProgressIndicator()
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.isDisplayedWhenStopped = false
-        spinner.translatesAutoresizingMaskIntoConstraints = false
-
-        openWebButton = makeButton(title: "Open lua.tools", target: self,
-                                   action: #selector(openLuaTools))
-        refreshButton = makeButton(title: "Refresh", target: self, action: #selector(refresh))
-
-        let statusRow = NSStackView(views: [statusIcon, statusLabel, spinner,
-                                            NSView(), openWebButton, refreshButton])
-        statusRow.orientation = .horizontal
-        statusRow.alignment = .centerY
-        statusRow.spacing = 8
-        statusRow.translatesAutoresizingMaskIntoConstraints = false
-        statusIcon.widthAnchor.constraint(equalToConstant: 18).isActive = true
-
-        searchField = NSSearchField()
-        searchField.placeholderString = "Search fixes by game name or App ID"
-        searchField.delegate = self
-        searchField.sendsSearchStringImmediately = true
-        searchField.translatesAutoresizingMaskIntoConstraints = false
-        searchField.setAccessibilityLabel("Search LuaTools fixes")
-
-        tagPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-        tagPopup.translatesAutoresizingMaskIntoConstraints = false
-        tagPopup.widthAnchor.constraint(equalToConstant: 190).isActive = true
-        tagPopup.target = self
-        tagPopup.action = #selector(filterChanged)
-        tagPopup.addItem(withTitle: "All tags")
-        tagPopup.lastItem?.representedObject = nil
-
-        myGamesButton = NSButton(checkboxWithTitle: "My games", target: self,
-                                 action: #selector(filterChanged))
-        myGamesButton.font = Typography.caption
-        myGamesButton.toolTip = "Only show games added to macSteam."
-        myGamesButton.translatesAutoresizingMaskIntoConstraints = false
-
-        countLabel = NSTextField(labelWithString: "")
-        countLabel.font = Typography.caption
-        countLabel.textColor = Colors.secondaryText
-        countLabel.alignment = .right
-        countLabel.lineBreakMode = .byTruncatingTail
-        countLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let filterRow = NSStackView(views: [tagPopup, myGamesButton, NSView(), countLabel])
-        filterRow.orientation = .horizontal
-        filterRow.alignment = .centerY
-        filterRow.spacing = 10
-        filterRow.translatesAutoresizingMaskIntoConstraints = false
-
-        tableView = NSTableView()
-        tableView.headerView = nil
-        tableView.rowHeight = 64
-        tableView.style = .inset
-        tableView.backgroundColor = .clear
-        tableView.selectionHighlightStyle = .none
-        tableView.dataSource = self
-        tableView.delegate = self
-        let column = NSTableColumn(identifier: .init("fixes"))
-        column.resizingMask = .autoresizingMask
-        tableView.addTableColumn(column)
-        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-
-        tableScroll = makeScrollView()
-        tableScroll.documentView = tableView
-        tableScroll.translatesAutoresizingMaskIntoConstraints = false
-
-        emptyLabel = NSTextField(labelWithString: "Loading LuaTools fixes…")
-        emptyLabel.font = Typography.body
-        emptyLabel.textColor = Colors.secondaryText
-        emptyLabel.alignment = .center
-        emptyLabel.maximumNumberOfLines = 0
-        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        root.addSubview(statusRow)
-        root.addSubview(searchField)
-        root.addSubview(filterRow)
-        root.addSubview(tableScroll)
-        root.addSubview(emptyLabel)
-
+        let root = NSView(frame: NSRect(origin: .zero, size: preferredContentSize))
+        status.configure(symbol: "cross.case", prompt: name, hint: "Loading fixes…")
+        let done = makeButton(title: "Close", target: self, action: #selector(close))
+        done.keyEquivalent = "\u{1b}"
+        root.addSubview(status)
+        root.addSubview(done)
         NSLayoutConstraint.activate([
-            statusRow.topAnchor.constraint(equalTo: root.topAnchor, constant: m),
-            statusRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: m),
-            statusRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -m),
-
-            searchField.topAnchor.constraint(equalTo: statusRow.bottomAnchor, constant: 14),
-            searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: m),
-            searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -m),
-
-            filterRow.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
-            filterRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: m),
-            filterRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -m),
-
-            tableScroll.topAnchor.constraint(equalTo: filterRow.bottomAnchor, constant: 10),
-            tableScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: m),
-            tableScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -m),
-            tableScroll.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -m),
-
-            emptyLabel.centerXAnchor.constraint(equalTo: tableScroll.centerXAnchor),
-            emptyLabel.centerYAnchor.constraint(equalTo: tableScroll.centerYAnchor),
-            emptyLabel.leadingAnchor.constraint(greaterThanOrEqualTo: tableScroll.leadingAnchor,
-                                                constant: 24),
-            emptyLabel.trailingAnchor.constraint(lessThanOrEqualTo: tableScroll.trailingAnchor,
-                                                 constant: -24),
+            status.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            status.centerYAnchor.constraint(equalTo: root.centerYAnchor),
+            status.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -64),
+            done.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+            done.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24)
         ])
-
         view = root
-        updateStatus()
     }
 
     override func viewDidAppear() {
         super.viewDidAppear()
-        store.load()
-        if allGames.isEmpty, !isLoading {
-            load(force: false)
-        } else if myGamesButton.state == .on {
-            applyFilter()
-        }
-    }
-
-    // MARK: - Loading
-
-    @objc private func refresh() {
-        load(force: true)
-    }
-
-    private func load(force: Bool) {
-        guard !isLoading else { return }
-        loadTask?.cancel()
-        setBusy(true)
-        showEmpty("Loading LuaTools fixes…")
-        loadTask = Task { [weak self] in
-            guard let self else { return }
+        guard request == nil else { return }
+        let id = appID
+        request = Task { [weak self] in
             do {
-                let listings = try await client.listings(force: force)
-                guard !Task.isCancelled else { return }
-                self.allGames = listings.games
-                self.tags = listings.tags
-                self.rebuildTagMenu()
-                self.store.load()
-                self.applyFilter()
-                self.setBusy(false)
+                let data = try await LuaToolsFixesClient.shared.fixes(appID: String(id))
+                try Task.checkCancellation()
+                guard data.appID == String(id) else { throw LuaToolsFixesError.invalidResponse }
+                guard !data.fixes.isEmpty else { throw LuaToolsFixesError.noFixes }
+                let folder = await Task.detached { SteamLibrary.installDir(appID: id) }.value
+                guard let self, !Task.isCancelled, view.window != nil else { return }
+                let page = LuaToolsFixDetailViewController(detail: data, installDir: folder,
+                                                          store: store, onConfigChanged: onConfigChanged)
+                page.sheetSize = maximumSize
+                page.onClose = { [weak self] in self?.close() }
+                detail = page
+                addChild(page)
+                view.subviews.forEach { $0.removeFromSuperview() }
+                let content = page.view
+                preferredContentSize = page.preferredContentSize
+                view.window?.setContentSize(preferredContentSize)
+                view.setFrameSize(preferredContentSize)
+                view.addSubview(content)
             } catch {
-                guard !Task.isCancelled else { return }
-                self.setBusy(false)
-                self.updateStatus(error: error.localizedDescription)
-                self.showEmpty(error.localizedDescription)
+                guard let self, !Task.isCancelled else { return }
+                status.configure(symbol: "cross.case", prompt: name, hint: error.localizedDescription)
             }
         }
     }
 
-    private func rebuildTagMenu() {
-        let selected = tagPopup.selectedItem?.representedObject as? String
-        tagPopup.removeAllItems()
-        tagPopup.addItem(withTitle: "All tags")
-        tagPopup.lastItem?.representedObject = nil
-        for tag in tags {
-            tagPopup.addItem(withTitle: tag.name)
-            tagPopup.lastItem?.representedObject = tag.id
-        }
-        if let selected,
-           let index = tagPopup.itemArray.firstIndex(where: {
-               ($0.representedObject as? String) == selected
-           }) {
-            tagPopup.selectItem(at: index)
-        } else {
-            tagPopup.selectItem(at: 0)
-        }
+    override func cancelOperation(_ sender: Any?) {
+        if let detail { detail.cancelOperation(sender) } else { close() }
     }
 
-    private func applyFilter() {
-        let query = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let selectedTag = tagPopup.selectedItem?.representedObject as? String
-        var shown = allGames
-        if let selectedTag {
-            shown = shown.filter { game in
-                game.tags.contains { $0.id == selectedTag }
-            }
-        }
-        if myGamesButton.state == .on {
-            let apps = Set(store.config.apps)
-            shown = shown.filter { game in
-                guard let appID = game.numericAppID else { return false }
-                return apps.contains(appID)
-            }
-        }
-        if !query.isEmpty {
-            shown = shown.filter { game in
-                game.name.localizedCaseInsensitiveContains(query)
-                    || game.appID.contains(query)
-            }
-        }
-        games = shown
-        tableView.reloadData()
-        if games.isEmpty {
-            if allGames.isEmpty {
-                showEmpty("LuaTools returned no fixes.")
-            } else {
-                showEmpty("No LuaTools fixes matched this filter.")
-            }
-        } else {
-            emptyLabel.isHidden = true
-        }
-        updateCount()
-        updateStatus()
-    }
-
-    private func updateCount() {
-        let totalFixes = allGames.reduce(0) { $0 + $1.fixCount }
-        if games.count == allGames.count {
-            countLabel.stringValue = "\(allGames.count) games · \(totalFixes) fixes"
-        } else {
-            countLabel.stringValue = "\(games.count) of \(allGames.count) games"
-        }
-    }
-
-    private func updateStatus(error: String? = nil) {
-        if let error {
-            setStatus(error, tone: .bad)
-            return
-        }
-        if isLoading {
-            setStatus("Loading LuaTools fixes…", tone: .neutral)
-        } else if allGames.isEmpty {
-            setStatus("LuaTools fixes unavailable.", tone: .warn)
-        } else if games.count == allGames.count {
-            setStatus("LuaTools fix catalog", tone: .ok)
-        } else {
-            setStatus("Filtered LuaTools fixes", tone: .ok)
-        }
-    }
-
-    private func setStatus(_ text: String, tone: StatusTone) {
-        statusIcon.image = NSImage(systemSymbolName: tone.symbol,
-                                   accessibilityDescription: nil)
-        statusIcon.contentTintColor = tone.color
-        statusLabel.stringValue = text
-    }
-
-    private func setBusy(_ busy: Bool) {
-        isLoading = busy
-        if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
-        refreshButton.isEnabled = !busy
-        openWebButton.isEnabled = !busy
-        searchField.isEnabled = !busy
-        tagPopup.isEnabled = !busy
-        myGamesButton.isEnabled = !busy
-        updateStatus()
-    }
-
-    private func showEmpty(_ text: String) {
-        emptyLabel.stringValue = text
-        emptyLabel.isHidden = false
-    }
-
-    // MARK: - Actions
-
-    @objc private func openLuaTools() {
-        NSWorkspace.shared.open(LuaToolsFixesClient.webURL)
-    }
-
-    @objc private func filterChanged() {
-        store.load()
-        applyFilter()
-    }
-
-    func refreshAfterInstall() {
-        store.load()
-        if myGamesButton.state == .on {
-            applyFilter()
-        }
-    }
-
-    private func showFixes(for game: LuaToolsFixGame) {
-        guard !isLoadingDetail else { return }
-        isLoadingDetail = true
-        setStatus("Loading fixes for \(game.name)…", tone: .neutral)
-        spinner.startAnimation(nil)
-        Task { [weak self] in
-            guard let self else { return }
-            defer {
-                self.isLoadingDetail = false
-                self.spinner.stopAnimation(nil)
-            }
-            do {
-                let detail = try await client.fixes(appID: game.appID)
-                let appID = game.numericAppID ?? 0
-                let installDir = await Task.detached {
-                    SteamLibrary.installDir(appID: appID)
-                }.value
-                let controller = LuaToolsFixDetailViewController(
-                    game: game,
-                    detail: detail,
-                    installDir: installDir,
-                    store: self.store,
-                    onConfigChanged: self.onConfigChanged)
-                self.presentAsSheet(controller)
-                self.updateStatus()
-            } catch {
-                self.updateStatus(error: error.localizedDescription)
-                presentAlert("Couldn’t load fixes", error.localizedDescription, style: .warning)
-            }
-        }
-    }
-}
-
-// MARK: - Search
-
-extension FixesViewController: NSSearchFieldDelegate {
-    func controlTextDidChange(_ obj: Notification) {
-        applyFilter()
-    }
-}
-
-// MARK: - Table
-
-extension FixesViewController: NSTableViewDataSource, NSTableViewDelegate {
-    func numberOfRows(in tableView: NSTableView) -> Int { games.count }
-
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?,
-                   row: Int) -> NSView? {
-        guard row < games.count else { return nil }
-        let game = games[row]
-        let id = NSUserInterfaceItemIdentifier("luatools-fix-game")
-        let cell = (tableView.makeView(withIdentifier: id, owner: self) as? LuaToolsFixGameCell)
-            ?? LuaToolsFixGameCell(identifier: id)
-        cell.configure(game: game) { [weak self] in
-            self?.showFixes(for: game)
-        }
-        return cell
-    }
-
-    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
-}
-
-// MARK: - Game row
-
-@MainActor
-final class LuaToolsFixGameCell: NSTableCellView {
-    private let art = NSImageView()
-    private let nameLabel = NSTextField(labelWithString: "")
-    private let detailLabel = NSTextField(labelWithString: "")
-    private let viewButton = NSButton()
-    private var onView: (() -> Void)?
-    private var artTask: Task<Void, Never>?
-    private var artKey: String?
-
-    init(identifier: NSUserInterfaceItemIdentifier) {
-        super.init(frame: .zero)
-        self.identifier = identifier
-
-        art.translatesAutoresizingMaskIntoConstraints = false
-        art.imageScaling = .scaleProportionallyUpOrDown
-        art.wantsLayer = true
-        art.layer?.cornerRadius = 4
-        art.layer?.masksToBounds = true
-        art.setAccessibilityElement(false)
-
-        nameLabel.font = Typography.body
-        nameLabel.lineBreakMode = .byTruncatingTail
-        nameLabel.maximumNumberOfLines = 1
-        nameLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        detailLabel.font = Typography.caption
-        detailLabel.textColor = Colors.secondaryText
-        detailLabel.lineBreakMode = .byTruncatingTail
-        detailLabel.maximumNumberOfLines = 1
-        detailLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        viewButton.title = "View"
-        viewButton.bezelStyle = .rounded
-        viewButton.controlSize = .small
-        viewButton.target = self
-        viewButton.action = #selector(viewPressed)
-        viewButton.translatesAutoresizingMaskIntoConstraints = false
-        viewButton.setContentHuggingPriority(.required, for: .horizontal)
-        viewButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        addSubview(art)
-        addSubview(nameLabel)
-        addSubview(detailLabel)
-        addSubview(viewButton)
-
-        NSLayoutConstraint.activate([
-            art.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            art.centerYAnchor.constraint(equalTo: centerYAnchor),
-            art.widthAnchor.constraint(equalToConstant: 96),
-            art.heightAnchor.constraint(equalToConstant: 36),
-
-            nameLabel.leadingAnchor.constraint(equalTo: art.trailingAnchor, constant: 12),
-            nameLabel.trailingAnchor.constraint(equalTo: viewButton.leadingAnchor, constant: -12),
-            nameLabel.bottomAnchor.constraint(equalTo: centerYAnchor, constant: -1),
-
-            detailLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: viewButton.leadingAnchor,
-                                                  constant: -12),
-            detailLabel.topAnchor.constraint(equalTo: centerYAnchor, constant: 2),
-
-            viewButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            viewButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            viewButton.widthAnchor.constraint(equalToConstant: 64),
-        ])
-    }
-    required init?(coder: NSCoder) { fatalError() }
-
-    func configure(game: LuaToolsFixGame, onView: @escaping () -> Void) {
-        nameLabel.stringValue = game.name
-        let tagNames = game.tags.prefix(3).map(\.name).joined(separator: " · ")
-        var detail = "\(game.fixCount) fix\(game.fixCount == 1 ? "" : "es") · App \(game.appID)"
-        if !tagNames.isEmpty { detail += " · \(tagNames)" }
-        detailLabel.stringValue = detail
-        self.onView = onView
-
-        guard let header = game.headerImage, header != artKey else { return }
-        artKey = header
-        artTask?.cancel()
-        art.image = nil
-        artTask = Task { [weak self] in
-            let data = await SteamStoreClient.shared.imageData(for: header)
-            guard !Task.isCancelled, let self, let data else { return }
-            let image = StoreArtLoader.decode(data, targetWidth: 192)
-            guard self.artKey == header else { return }
-            self.art.image = image
-        }
-    }
-
-    @objc private func viewPressed() {
-        onView?()
+    @objc private func close() {
+        request?.cancel()
+        dismiss(nil)
     }
 }
 
@@ -494,7 +90,6 @@ private final class FixesDetailDocumentView: NSView {
 
 @MainActor
 final class LuaToolsFixDetailViewController: NSViewController {
-    private let game: LuaToolsFixGame
     private let detail: LuaToolsFixDetail
     private var installDir: URL?
     private let store: ConfigStore
@@ -509,12 +104,10 @@ final class LuaToolsFixDetailViewController: NSViewController {
     private var spinner: NSProgressIndicator!
     private var isInstalling = false
 
-    init(game: LuaToolsFixGame,
-         detail: LuaToolsFixDetail,
+    init(detail: LuaToolsFixDetail,
          installDir: URL?,
          store: ConfigStore,
          onConfigChanged: @escaping () -> Void) {
-        self.game = game
         self.detail = detail
         self.installDir = installDir
         self.store = store
@@ -549,8 +142,10 @@ final class LuaToolsFixDetailViewController: NSViewController {
         refreshAppliedFixes()
     }
 
+    var onClose: (() -> Void)?
+    var sheetSize = NSSize(width: 820, height: 640)
+
     override func loadView() {
-        let sheetSize = NSSize(width: 820, height: 640)
         let root = NSView(frame: NSRect(origin: .zero, size: sheetSize))
         let m = Metrics.paneMargin
         let contentWidth = sheetSize.width - 2 * m
@@ -597,12 +192,15 @@ final class LuaToolsFixDetailViewController: NSViewController {
         undoAllButton.isHidden = appliedFixes.isEmpty
         undoAllButton.isEnabled = !appliedFixes.isEmpty
 
-        let buttons = NSStackView(views: [undoAllButton!, copyButton, webButton, closeButton])
+        closeButton.keyEquivalent = "\u{1b}"
+        let buttons = NSStackView(views: [NSView(), undoAllButton!, copyButton, webButton, closeButton])
         buttons.orientation = .horizontal
         buttons.spacing = 8
         buttons.alignment = .centerY
         buttons.translatesAutoresizingMaskIntoConstraints = false
 
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tagsLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let textStack = NSStackView(views: [title, subtitle, tagsLabel])
         textStack.orientation = .vertical
         textStack.alignment = .leading
@@ -684,18 +282,19 @@ final class LuaToolsFixDetailViewController: NSViewController {
         root.addSubview(scroll)
         root.addSubview(buttons)
 
+        let height = root.heightAnchor.constraint(equalToConstant: sheetSize.height)
         NSLayoutConstraint.activate([
             root.widthAnchor.constraint(equalToConstant: sheetSize.width),
-            root.heightAnchor.constraint(equalToConstant: sheetSize.height),
+            height,
 
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: m),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: m),
-            header.trailingAnchor.constraint(lessThanOrEqualTo: buttons.leadingAnchor,
-                                             constant: -16),
-            art.widthAnchor.constraint(equalToConstant: 220),
-            art.heightAnchor.constraint(equalToConstant: 86),
+            header.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -m),
+            art.widthAnchor.constraint(equalToConstant: 145),
+            art.heightAnchor.constraint(equalToConstant: 68),
 
-            buttons.topAnchor.constraint(equalTo: root.topAnchor, constant: m),
+            buttons.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+            buttons.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: m),
             buttons.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -m),
 
             note.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 16),
@@ -711,7 +310,7 @@ final class LuaToolsFixDetailViewController: NSViewController {
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: m),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -m),
             scroll.widthAnchor.constraint(equalToConstant: contentWidth),
-            scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -m),
+            scroll.bottomAnchor.constraint(equalTo: buttons.topAnchor, constant: -16),
 
             document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
             document.heightAnchor.constraint(greaterThanOrEqualTo: scroll.contentView.heightAnchor),
@@ -721,17 +320,24 @@ final class LuaToolsFixDetailViewController: NSViewController {
             stack.bottomAnchor.constraint(lessThanOrEqualTo: document.bottomAnchor),
         ])
 
+        // Measure wrapped text at the final width. Only long lists need scrolling.
+        root.layoutSubtreeIfNeeded()
+        let fixedHeight = sheetSize.height - scroll.contentSize.height
+        let cardsHeight = max(stack.fittingSize.height, stack.frame.height)
+        sheetSize.height = min(sheetSize.height, ceil(fixedHeight + cardsHeight))
+        height.constant = sheetSize.height
+        root.setFrameSize(sheetSize)
+        root.layoutSubtreeIfNeeded()
         view = root
         preferredContentSize = sheetSize
         loadArt()
     }
 
-    override func cancelOperation(_ sender: Any?) {
-        dismiss(self)
-    }
+    override func cancelOperation(_ sender: Any?) { close() }
 
     @objc private func close() {
-        dismiss(self)
+        guard !isInstalling else { return }
+        onClose?()
     }
 
     @objc private func openWebPage() {
@@ -744,7 +350,7 @@ final class LuaToolsFixDetailViewController: NSViewController {
     }
 
     private func loadArt() {
-        guard let header = detail.headerImage ?? game.headerImage else { return }
+        guard let header = detail.headerImage else { return }
         artTask = Task { [weak self] in
             let data = await SteamStoreClient.shared.imageData(for: header)
             guard !Task.isCancelled, let self, let data else { return }
@@ -834,13 +440,14 @@ final class LuaToolsFixDetailViewController: NSViewController {
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 self.statusLabel.stringValue = "Downloading fix files…"
-                let data = try await LuaToolsFixesClient.shared.downloadFix(fixID: fix.id)
+                let zipURL = try await LuaToolsFixesClient.shared.downloadFixToFile(fixID: fix.id)
+                defer { try? FileManager.default.removeItem(at: zipURL) }
                 self.statusLabel.stringValue = "Installing fix files into the game folder…"
                 let target = installDir
                 let fixID = fix.id
                 let result = try await Task.detached {
                     try SteamFixInstaller.apply(
-                        zipData: data, appID: appID, fixID: fixID, installDir: target)
+                        zipURL: zipURL, appID: appID, fixID: fixID, installDir: target)
                 }.value
                 self.refreshAppliedFixes()
                 self.statusLabel.stringValue =
@@ -1042,7 +649,7 @@ final class LuaToolsFixCardView: NSView {
         translatesAutoresizingMaskIntoConstraints = false
         applyCardSurface()
 
-        let title = NSTextField(labelWithString: fix.title)
+        let title = NSTextField(labelWithString: fix.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Game Fix" : fix.title)
         title.font = .systemFont(ofSize: 13.5, weight: .semibold)
         title.lineBreakMode = .byTruncatingTail
         title.translatesAutoresizingMaskIntoConstraints = false
@@ -1081,7 +688,7 @@ final class LuaToolsFixCardView: NSView {
         if fix.hasManifest {
             let button = NSButton(title: "Manifest", target: self,
                                   action: #selector(manifestPressed))
-            button.bezelStyle = .rounded
+            button.applyCapsuleStyle()
             button.controlSize = .small
             button.translatesAutoresizingMaskIntoConstraints = false
             button.toolTip = "Download and install this fix's Lua + depot manifests."
@@ -1092,7 +699,7 @@ final class LuaToolsFixCardView: NSView {
         if fix.hasFix {
             let button = NSButton(title: "Install Fix", target: self,
                                   action: #selector(fixPressed))
-            button.bezelStyle = .rounded
+            button.applyCapsuleStyle()
             button.controlSize = .small
             button.translatesAutoresizingMaskIntoConstraints = false
             button.toolTip = installed
@@ -1106,7 +713,7 @@ final class LuaToolsFixCardView: NSView {
 
             let undo = NSButton(title: "Undo", target: self,
                                 action: #selector(undoPressed))
-            undo.bezelStyle = .rounded
+            undo.applyCapsuleStyle()
             undo.controlSize = .small
             undo.translatesAutoresizingMaskIntoConstraints = false
             undo.toolTip = "Restore the files this fix replaced and remove the files it added."
