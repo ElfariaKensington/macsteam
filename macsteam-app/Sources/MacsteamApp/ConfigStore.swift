@@ -30,10 +30,6 @@ final class ConfigStore {
         }
     }
 
-    func reloadFromDisk() {
-        load()
-    }
-
     func mutate(_ change: (inout MacsteamConfig) -> Void) throws {
         reconcileWithDiskIfChanged()
         change(&config)
@@ -46,6 +42,18 @@ final class ConfigStore {
 
     func setHideWhatsNew(_ on: Bool) throws {
         try mutate { $0.hideWhatsNew = on }
+    }
+
+    func setHideCloudErrors(_ on: Bool) throws {
+        try mutate { $0.hideCloudErrors = on }
+    }
+
+    func setAchievementAll(_ appID: Int, enabled: Bool) throws {
+        try mutate { $0.setAchievementAll(appID, enabled: enabled) }
+    }
+
+    func setAchievementIDs(_ appID: Int, ids: [String]) throws {
+        try mutate { $0.setAchievementIDs(appID, ids) }
     }
 
     // MARK: - conflict + backup internals

@@ -8,90 +8,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var window: NSWindow!
     var mainVC: MainViewController!
 
-    private var bridgeHelper = false
-    private var launchComplete = false
-    private var configObserver: NSObjectProtocol?
-
     func applicationDidFinishLaunching(_ notification: Notification) {
-        bridgeHelper = CommandLine.arguments.contains("--hubcap-store-bridge")
-        if bridgeHelper {
-            NSApp.setActivationPolicy(.accessory)
-            store.load()
-            launchComplete = true
-            if !HubcapStoreBridge.shared.start(store: store, waitForMainApp: true) {
-                NSApp.terminate(nil)
-            }
-            return
-        }
-
         if enforceSingleInstance() { return }
-        startNormalUI()
-        launchComplete = true
-    }
-
-    // A helper started by the dylib has no window. If the user opens macSteam Config
-    // while Steam is running, LaunchServices reopens that helper process instead of
-    // launching a second copy, so promote it into the normal UI.
-    func applicationShouldHandleReopen(_ sender: NSApplication,
-                                       hasVisibleWindows flag: Bool) -> Bool {
-        guard launchComplete else { return false }
-        if bridgeHelper || window == nil {
-            startNormalUI()
-            return false
-        }
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        return true
-    }
-
-    func applicationOpenUntitledFile(_ sender: NSApplication) -> Bool {
-        guard launchComplete else { return false }
-        if bridgeHelper || window == nil {
-            startNormalUI()
-            return true
-        }
-        return false
-    }
-
-    private func startNormalUI() {
-        bridgeHelper = false
-        if mainVC != nil, window != nil {
-            NSApp.setActivationPolicy(.regular)
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return
-        }
-        NSApp.setActivationPolicy(.regular)
 
         store.load()
+        HubcapStoreBridge.registerExecutable()
         updaterManager.start()
 
-
-        // The store button is useful even when this window is closed, so keep the bridge
-        // alive for the life of the config app too.
-        _ = HubcapStoreBridge.shared.start(store: store)
-        if configObserver == nil {
-            configObserver = DistributedNotificationCenter.default().addObserver(
-                forName: Notification.Name("com.macsteam.configChanged"),
-                object: nil, queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self else { return }
-                    self.store.load()
-                    self.mainVC.reloadAfterExternalConfigChange()
-                }
-            }
-        }
-
-        buildMenu()
-
         mainVC = MainViewController(store: store)
+        buildMenu()
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 820, height: 560),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 666),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
         window.title = appName
-        window.titleVisibility = .hidden
+        window.titleVisibility = .visible
         window.tabbingMode = .disallowed
         window.contentViewController = mainVC
 
@@ -107,48 +38,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
         window.toolbarStyle = .unified
+        window.titlebarSeparatorStyle = .none
 
         window.setFrameAutosaveName("MacsteamMainWindow.v2")
         if !window.setFrameUsingName(window.frameAutosaveName) {
-            window.setContentSize(NSSize(width: 820, height: 560))
+            window.setContentSize(NSSize(width: 1040, height: 666))
             window.center()
         }
 
         window.makeKeyAndOrderFront(nil)
+
+    }
+
+    private func presentPicker(appID: Int) {
+        store.load()
+        window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        mainVC.showEditor(appID, kind: .achievements)
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        !bridgeHelper
-    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    func applicationWillTerminate(_ notification: Notification) {
-        let active = HubcapStoreBridge.shared.isActive
-        let steam = NSWorkspace.shared.runningApplications.contains(where: {
-            $0.bundleIdentifier == "com.valvesoftware.steam"
-        })
-        HubcapLog.write("app: terminate helper=\(bridgeHelper) bridge=\(active) steam=\(steam)")
-        guard !bridgeHelper, active, steam else { return }
-        spawnBridgeHelper()
-    }
-
-    private func spawnBridgeHelper() {
-        guard let executable = Bundle.main.executableURL else {
-            HubcapLog.write("app: helper spawn failed: no executable")
-            return
-        }
-        let helper = Process()
-        helper.executableURL = executable
-        helper.arguments = ["--hubcap-store-bridge"]
-        var env = ProcessInfo.processInfo.environment
-        env.removeValue(forKey: "DYLD_INSERT_LIBRARIES")
-        env.removeValue(forKey: "STEAM_APP_BUNDLE_PATH")
-        helper.environment = env
-        do {
-            try helper.run()
-            HubcapLog.write("app: spawned helper pid \(helper.processIdentifier)")
-        } catch {
-            HubcapLog.write("app: helper spawn failed: \(error.localizedDescription)")
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first(where: { $0.scheme == "macsteam" }),
+              url.host == "achievements",
+              let appID = Int(url.lastPathComponent) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.presentPicker(appID: appID)
         }
     }
 
@@ -159,34 +75,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func enforceSingleInstance() -> Bool {
         guard let me = Bundle.main.bundleIdentifier else { return false }
         let others = NSWorkspace.shared.runningApplications.filter {
-            $0.bundleIdentifier == me && $0.processIdentifier != getpid()
+            $0.bundleIdentifier == me && $0.processIdentifier != getpid() &&
+                $0.activationPolicy != .prohibited
         }
-        guard !others.isEmpty else { return false }
-
-        if let existing = others.first(where: { $0.activationPolicy == .regular }) {
-            existing.activate(options: [.activateAllWindows])
-            NSApp.terminate(nil)
-            return true
-        }
-
-        // The dylib may have left a headless helper running. Stop it before opening
-        // the window so we never run two bridge owners.
-        if let helper = others.first {
-            HubcapLog.write("app: stopping helper pid \(helper.processIdentifier) before opening UI")
-            helper.terminate()
-            let deadline = Date().addingTimeInterval(3)
-            while !helper.isTerminated && Date() < deadline {
-                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-            }
-            if !helper.isTerminated {
-                helper.forceTerminate()
-                let finalDeadline = Date().addingTimeInterval(1)
-                while !helper.isTerminated && Date() < finalDeadline {
-                    RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-                }
-            }
-        }
-        return false
+        guard let existing = others.first else { return false }
+        existing.activate(options: [.activateAllWindows])
+        NSApp.terminate(nil)
+        return true
     }
 
     private func buildMenu() {
@@ -225,10 +120,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fileMenu.addItem(withTitle: "Import Zip…",
                          action: #selector(MainViewController.importZip), keyEquivalent: "i").target = nil
         fileMenu.addItem(.separator())
-        let removeItem = fileMenu.addItem(
-            withTitle: "Remove",
-            action: #selector(DeletingOutlineView.removeApps(_:)),
-            keyEquivalent: String(UnicodeScalar(NSDeleteCharacter)!))
+        let removeItem = fileMenu.addItem(withTitle: "Remove",
+                         action: #selector(DeletingOutlineView.removeApps(_:)), keyEquivalent: String(UnicodeScalar(NSDeleteCharacter)!))
         removeItem.keyEquivalentModifierMask = [.command]
         removeItem.target = nil
         fileMenuItem.submenu = fileMenu
@@ -245,6 +138,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: "Delete", action: #selector(NSText.delete(_:)), keyEquivalent: "")
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Search Apps", action: #selector(MainViewController.findApps),
+                         keyEquivalent: "f").target = mainVC
         editMenuItem.submenu = editMenu
 
         let windowMenuItem = NSMenuItem()

@@ -8,7 +8,7 @@ final class HubcapStoreFixes {
     private let store: ConfigStore
     private var working = false
 
-    init(store: ConfigStore) {
+    init(store: ConfigStore = ConfigStore()) {
         self.store = store
     }
 
@@ -96,9 +96,9 @@ final class HubcapStoreFixes {
         store.load()
         let result = try LuaToolsManifestInstaller.installManifest(
             data: data, appID: appID, store: store)
-        _ = await HubcapActivation.requestRefresh()
+        try await SteamLibraryActivation.refresh(appID: appID)
         return "Installed \(result.title) · \(result.manifestCount) manifest"
-            + (result.manifestCount == 1 ? "" : "s") + ". Restart Steam to finish."
+            + (result.manifestCount == 1 ? "" : "s")
     }
 
     private func installFix(appID: Int, fixID: String) async throws -> String {

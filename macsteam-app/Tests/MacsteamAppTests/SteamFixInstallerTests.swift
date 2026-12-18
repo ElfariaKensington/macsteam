@@ -250,7 +250,7 @@ final class SteamFixInstallerTests: XCTestCase {
     }
 
     func testApplyRejectsArchiveWithNoFiles() throws {
-        let zip = try makeZip([".DS_Store": "junk"])
+        let zip = try makeZip([".hidden": "junk"])
         XCTAssertThrowsError(try SteamFixInstaller.apply(
             zipData: zip, appID: 1, fixID: "fix-1", installDir: game)) { error in
             guard case SteamFixInstallError.badArchive = error else {

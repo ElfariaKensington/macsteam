@@ -2,21 +2,26 @@
 import Foundation
 import PackageDescription
 
-let targets: [Target] = [
+var targets: [Target] = [
+    .executableTarget(
+        name: "AchievementUploader",
+        path: "Sources/AchievementUploader"
+    ),
     .executableTarget(
         name: "MacsteamApp",
         dependencies: ["Sparkle"],
         path: "Sources/MacsteamApp",
-        resources: [
-            .process("Resources"),
-        ]
-    ),
-    .testTarget(
+        resources: [.copy("Resources/hubcap-store.js"), .copy("Resources/properties.js")]
+    )
+]
+
+if FileManager.default.fileExists(atPath: "Tests/MacsteamAppTests") {
+    targets.append(.testTarget(
         name: "MacsteamAppTests",
         dependencies: ["MacsteamApp"],
         path: "Tests/MacsteamAppTests"
-    ),
-]
+    ))
+}
 
 let package = Package(
     name: "MacsteamApp",
