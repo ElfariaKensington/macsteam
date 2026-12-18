@@ -6,6 +6,8 @@ import Foundation
 struct StoreAppInfo: Sendable, Equatable, Codable {
     let name: String
     let headerURL: String?
+    var heroPath: String? = nil
+    var coverPath: String? = nil
     var isDLC: Bool = false
     var parentAppID: Int? = nil
 }
@@ -15,7 +17,7 @@ actor SteamStoreClient {
 
     private static let metadataTTL: TimeInterval = 7 * 24 * 60 * 60
     private static let imageTTL: TimeInterval = 60 * 24 * 60 * 60
-    private static let imageCacheCap = 5 << 20
+    private static let imageCacheCap = 64 << 20
 
     private struct MetaRecord: Codable {
         let info: StoreAppInfo
@@ -133,7 +135,11 @@ actor SteamStoreClient {
             if let related = item["related_items"] as? [String: Any] {
                 parent = related["parent_appid"] as? Int
             }
-            out[appid] = StoreAppInfo(name: name, headerURL: header, isDLC: isDLC, parentAppID: parent)
+            let assets = item["assets"] as? [String: Any]
+            out[appid] = StoreAppInfo(name: name, headerURL: header,
+                                      heroPath: assets?["library_hero"] as? String,
+                                      coverPath: assets?["library_capsule"] as? String,
+                                      isDLC: isDLC, parentAppID: parent)
         }
         return out
     }
