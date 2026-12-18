@@ -6,6 +6,10 @@ on:
       version:
         description: "Version tag (e.g. 0.8.3)"
         required: true
+      draft:
+        description: "Keep the release private for package verification"
+        type: boolean
+        default: false
       release_notes:
         description: "Release notes"
         required: false
@@ -49,10 +53,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ inputs.version }}
+          DRAFT: ${{ inputs.draft }}
           RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           DMG="macSteam-${VERSION}.dmg"
           NOTES="${RELEASE_NOTES:-macSteam v${VERSION}}"
           gh release create "v${VERSION}" "$DMG" \
-            --title "v${VERSION}" \
+            --target "$GITHUB_SHA" --draft="$DRAFT" --title "v${VERSION}" \
             --notes "$NOTES"

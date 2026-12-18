@@ -13,7 +13,7 @@ if [ ! -f "$ICON_SRC" ]; then
     swift make_icon.swift
 fi
 
-swift build -c release
+swift build -c release -Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "$(xcrun --sdk macosx --show-sdk-version)"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
@@ -62,8 +62,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key>      <string>$BIN_NAME</string>
     <key>CFBundleIconFile</key>        <string>AppIcon</string>
     <key>CFBundlePackageType</key>     <string>APPL</string>
-    <key>CFBundleShortVersionString</key> <string>0.8.3</string>
-    <key>CFBundleVersion</key>         <string>14</string>
+    <key>CFBundleShortVersionString</key> <string>0.8.3.4</string>
+    <key>CFBundleVersion</key>         <string>16</string>
     <key>LSMinimumSystemVersion</key>  <string>13.0</string>
     <key>LSApplicationCategoryType</key> <string>public.app-category.utilities</string>
     <key>NSRemovableVolumesUsageDescription</key> <string>macSteam installs and removes game fixes in game folders on external drives.</string>

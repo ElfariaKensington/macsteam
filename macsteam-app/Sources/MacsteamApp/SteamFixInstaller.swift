@@ -484,7 +484,7 @@ enum SteamFixInstaller {
                   !relative.hasPrefix("/"),
                   !relative.split(separator: "/").contains(".."),
                   !relative.hasPrefix("__MACOSX/"),
-                  !relative.hasSuffix(".DS_Store") else {
+                  !url.lastPathComponent.hasPrefix(".") else {
                 throw SteamFixInstallError.unsafeEntry(relative)
             }
             out.append(SourceFile(url: url, relative: relative))

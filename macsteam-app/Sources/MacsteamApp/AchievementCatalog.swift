@@ -196,30 +196,14 @@ final class AchievementRowCell: NSTableCellView {
     }
 }
 
-/// The accessory view used by the Achievements context-menu dialog.
-/// AppKit can batch precise (trackpad) scroll events inside NSAlert's modal loop,
-/// which makes the achievement list jump instead of tracking the gesture. Wheel
-/// events keep the native path; trackpad deltas are applied directly per event.
-final class AchievementScrollView: NSScrollView {
-    override func scrollWheel(with event: NSEvent) {
-        guard event.hasPreciseScrollingDeltas, let documentView else {
-            super.scrollWheel(with: event)
-            return
-        }
-        let clip = contentView
-        let maxY = max(0, documentView.frame.height - clip.bounds.height)
-        var origin = clip.bounds.origin
-        origin.y = min(max(origin.y - event.scrollingDeltaY, 0), maxY)
-        clip.scroll(to: origin)
-        reflectScrolledClipView(clip)
-    }
-}
-
 @MainActor
-final class AchievementPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+final class AchievementPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     let view: NSView
 
     private let definitions: [AchievementDefinition]
+    private let search = NSSearchField()
+    private var visible: [Int]
+    private let empty = NSTextField(labelWithString: "No matching achievements")
     private var selected: Set<String>
     private let countLabel = NSTextField(labelWithString: "")
     private let uploadCheckbox = NSButton(
@@ -229,31 +213,26 @@ final class AchievementPicker: NSObject, NSTableViewDataSource, NSTableViewDeleg
 
     init(definitions: [AchievementDefinition], selected: Set<String>) {
         self.definitions = definitions
+        visible = Array(definitions.indices)
         self.selected = selected
-        view = NSView(frame: NSRect(x: 0, y: 0, width: 470, height: 392))
+        view = NSView()
         super.init()
 
-        let listBackground = NSColor.controlBackgroundColor
-        let scroll = AchievementScrollView(frame: NSRect(x: 0, y: 24, width: 470, height: 340))
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .bezelBorder
+        let scroll = makeScrollView()
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.drawsBackground = true
-        scroll.backgroundColor = listBackground
-        scroll.contentView.drawsBackground = true
-        scroll.contentView.backgroundColor = listBackground
-        scroll.scrollerStyle = .overlay
-        scroll.wantsLayer = true
-
+        scroll.backgroundColor = Colors.cardFill
+        scroll.applyCardSurface()
+        scroll.layer?.masksToBounds = true
         tableView.headerView = nil
         tableView.rowHeight = 46
         tableView.intercellSpacing = .zero
-        tableView.backgroundColor = listBackground
+        tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .none
         tableView.allowsEmptySelection = true
         tableView.allowsMultipleSelection = false
         tableView.usesAutomaticRowHeights = false
-        tableView.style = .plain
+        tableView.style = .inset
         tableView.wantsLayer = true
         tableView.dataSource = self
         tableView.delegate = self
@@ -263,37 +242,58 @@ final class AchievementPicker: NSObject, NSTableViewDataSource, NSTableViewDeleg
         column.resizingMask = .autoresizingMask
         tableView.addTableColumn(column)
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        tableView.frame = NSRect(x: 0, y: 0, width: 450,
-                                 height: max(CGFloat(definitions.count) * 46, 340))
         tableView.autoresizingMask = [.width]
         scroll.documentView = tableView
         tableView.reloadData()
 
-        let selectAll = NSButton(title: "Select All", target: self, action: #selector(selectAll))
-        selectAll.bezelStyle = .rounded
-        selectAll.controlSize = .small
-        selectAll.frame = NSRect(x: 0, y: 364, width: 84, height: 24)
-
-        let selectNone = NSButton(title: "Select None", target: self, action: #selector(selectNone))
-        selectNone.bezelStyle = .rounded
-        selectNone.controlSize = .small
-        selectNone.frame = NSRect(x: 88, y: 364, width: 92, height: 24)
-
-        countLabel.frame = NSRect(x: 190, y: 368, width: 280, height: 18)
+        search.delegate = self
+        search.sendsSearchStringImmediately = true
+        search.placeholderString = "Search achievements"
+        search.setAccessibilityLabel("Search achievements")
+        search.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        search.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let selectAll = NSButton(title: "All", target: self, action: #selector(selectAll))
+        selectAll.applyCapsuleStyle()
+        let selectNone = NSButton(title: "None", target: self, action: #selector(selectNone))
+        selectNone.applyCapsuleStyle()
         countLabel.alignment = .right
-        countLabel.font = Typography.caption
-        countLabel.textColor = Colors.secondaryText
-
-        uploadCheckbox.frame = NSRect(x: 2, y: 2, width: 456, height: 18)
-        uploadCheckbox.font = Typography.caption
-        uploadCheckbox.toolTip = "Sets the selected achievements on your Steam account and locks "
-            + "the ones you leave unselected. Only games you own can be published."
-
-        view.addSubview(scroll)
-        view.addSubview(uploadCheckbox)
-        view.addSubview(selectAll)
-        view.addSubview(selectNone)
-        view.addSubview(countLabel)
+        countLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        countLabel.textColor = .secondaryLabelColor
+        selectAll.toolTip = "Select all visible achievements"
+        selectNone.toolTip = "Clear visible achievements"
+        selectAll.setAccessibilityLabel(selectAll.toolTip)
+        selectNone.setAccessibilityLabel(selectNone.toolTip)
+        let bar = NSStackView(views: [search, selectAll, selectNone, countLabel])
+        bar.alignment = .centerY
+        bar.spacing = 8
+        let note = NSTextField(wrappingLabelWithString:
+            "Changes are saved to the local Steam cache. Restart Steam to apply them. Selecting none restores the original values. Uploading also locks unselected achievements on your profile.")
+        note.font = .systemFont(ofSize: 12)
+        note.textColor = .secondaryLabelColor
+        note.setContentCompressionResistancePriority(.required, for: .vertical)
+        uploadCheckbox.font = .systemFont(ofSize: 13)
+        empty.textColor = .secondaryLabelColor
+        empty.isHidden = true
+        for item in [bar, scroll, uploadCheckbox, note, empty] {
+            item.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(item)
+        }
+        NSLayoutConstraint.activate([
+            empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+            empty.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
+            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            bar.topAnchor.constraint(equalTo: view.topAnchor),
+            bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 10),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: uploadCheckbox.topAnchor, constant: -14),
+            uploadCheckbox.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 2),
+            uploadCheckbox.bottomAnchor.constraint(equalTo: note.topAnchor, constant: -6),
+            note.leadingAnchor.constraint(equalTo: uploadCheckbox.leadingAnchor),
+            note.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            note.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
         updateCount()
     }
 
@@ -306,16 +306,28 @@ final class AchievementPicker: NSObject, NSTableViewDataSource, NSTableViewDeleg
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        definitions.count
+        visible.count
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        visible = definitions.indices.filter {
+            query.isEmpty || definitions[$0].name.localizedStandardContains(query)
+                || definitions[$0].detail.localizedStandardContains(query)
+        }
+        empty.isHidden = !visible.isEmpty
+        tableView.reloadData()
+        if !visible.isEmpty { tableView.scrollRowToVisible(0) }
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let cell = tableView.makeView(withIdentifier: AchievementRowCell.identifier, owner: self)
             as? AchievementRowCell ?? AchievementRowCell(frame: .zero)
         cell.identifier = AchievementRowCell.identifier
-        cell.configure(definition: definitions[row],
-                       selected: selected.contains(definitions[row].id),
-                       tag: row, target: self, action: #selector(toggled(_:)))
+        let index = visible[row]
+        cell.configure(definition: definitions[index],
+                       selected: selected.contains(definitions[index].id),
+                       tag: index, target: self, action: #selector(toggled(_:)))
         return cell
     }
 
@@ -331,18 +343,18 @@ final class AchievementPicker: NSObject, NSTableViewDataSource, NSTableViewDeleg
     }
 
     @objc private func selectAll() {
-        selected = Set(definitions.map(\.id))
+        selected.formUnion(visible.map { definitions[$0].id })
         tableView.reloadData()
         updateCount()
     }
 
     @objc private func selectNone() {
-        selected.removeAll()
+        selected.subtract(visible.map { definitions[$0].id })
         tableView.reloadData()
         updateCount()
     }
 
     private func updateCount() {
-        countLabel.stringValue = "\(selected.count) of \(definitions.count) selected"
+        countLabel.stringValue = "\(selected.count) / \(definitions.count)"
     }
 }

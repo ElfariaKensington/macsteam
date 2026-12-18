@@ -15,6 +15,7 @@ enum LuaToolsLog {
 }
 
 enum LuaToolsAuthError: LocalizedError {
+    case missingConfiguration
     case notSignedIn
     case portInUse
     case timeout
@@ -26,6 +27,8 @@ enum LuaToolsAuthError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .missingConfiguration:
+            return "LuaTools requires LUATOOLS_ANON_KEY in the app environment."
         case .notSignedIn:
             return "Sign in with Discord first."
         case .portInUse:
@@ -59,9 +62,8 @@ actor LuaToolsAuth {
 
     static let supabaseURL = URL(string: "https://db.lua.tools")!
     static let apiBaseURL = URL(string: "https://lua.tools")!
-    static let anonKey = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
-        + "eyJpYXQiOjE3NzYwMzkzNzYsImV4cCI6MTg5MzQ1NjAwMCwicm9sZSI6ImFub24iLCJpc3MiOiJzdXBhYmFzZSJ9."
-        + "f_-K38u3odjltP-g_67FVmG32Vg-_-k-lNBvIaVUVBM"
+    static let anonKey = ProcessInfo.processInfo.environment["LUATOOLS_ANON_KEY"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     static let callbackPort: UInt16 = 53789
     static let callbackURL = "http://localhost:53789/callback"
 
@@ -107,6 +109,7 @@ actor LuaToolsAuth {
     // MARK: - Sign in
 
     func signIn() async throws -> LuaToolsSession {
+        guard !Self.anonKey.isEmpty else { throw LuaToolsAuthError.missingConfiguration }
         LuaToolsLog.write("Discord sign-in started.")
         let server: LuaToolsLoopbackServer
         do {
@@ -222,6 +225,7 @@ actor LuaToolsAuth {
     }
 
     private func tokenRequest(grant: String, body: Data) async throws -> TokenResponse {
+        guard !Self.anonKey.isEmpty else { throw LuaToolsAuthError.missingConfiguration }
         var comps = URLComponents(url: Self.supabaseURL.appendingPathComponent("auth/v1/token"),
                                   resolvingAgainstBaseURL: false)!
         comps.queryItems = [URLQueryItem(name: "grant_type", value: grant)]
