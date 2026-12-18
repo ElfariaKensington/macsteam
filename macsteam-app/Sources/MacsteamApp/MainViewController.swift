@@ -324,9 +324,52 @@ extension MainViewController: NSToolbarDelegate {
         toolbar.centeredItemIdentifiers = [.appsTabs, .storeSource]
         let ids = toolbarDefaultItemIdentifiers(toolbar)
         let previous = toolbar.items.map(\.itemIdentifier)
+        let movingTabs = previous.contains(.appsTabs) && ids.contains(.appsTabs)
+            && previous.contains(.storeSource) != showingStore
+        let startX = appsTabs.convert(appsTabs.bounds, to: nil).midX
         let common = zip(ids, previous).prefix { $0 == $1 }.count
         for i in (common..<previous.count).reversed() { toolbar.removeItem(at: i) }
         for i in common..<ids.count { toolbar.insertItem(withItemIdentifier: ids[i], at: i) }
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if movingTabs, !reduced {
+            view.window?.contentView?.superview?.layoutSubtreeIfNeeded()
+            let offset = startX - appsTabs.convert(appsTabs.bounds, to: nil).midX
+            appsTabs.wantsLayer = true
+            let settle = CABasicAnimation(keyPath: "transform.translation.x")
+            settle.fromValue = offset
+            settle.toValue = 0
+            settle.duration = 0.36
+            settle.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.85, 0.25, 1)
+            appsTabs.layer?.add(settle, forKey: "tabsSettle")
+        }
+        if showingStore && !previous.contains(.storeSource) {
+            Self.revealSourcePicker(storeVC.picker, reduceMotion: reduced)
+        }
+    }
+
+    static func revealSourcePicker(_ picker: NSSegmentedControl, reduceMotion: Bool) {
+        picker.wantsLayer = true
+        guard let layer = picker.layer else { return }
+        layer.removeAnimation(forKey: "storeSourceReveal")
+        guard !reduceMotion else { return }
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [0, 0, 1, 1]
+        fade.keyTimes = [0, 0.12, 0.82, 1]
+        let expand = CABasicAnimation(keyPath: "transform.scale")
+        expand.fromValue = 0.88
+        expand.toValue = 1
+        let slide = CABasicAnimation(keyPath: "transform.translation.x")
+        slide.fromValue = -14
+        slide.toValue = 0
+        for motion in [expand, slide] {
+            motion.duration = 0.38
+            motion.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.85, 0.25, 1)
+        }
+        fade.duration = 0.38
+        let group = CAAnimationGroup()
+        group.animations = [fade, expand, slide]
+        group.duration = 0.38
+        layer.add(group, forKey: "storeSourceReveal")
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
