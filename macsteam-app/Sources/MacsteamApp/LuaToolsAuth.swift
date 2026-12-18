@@ -28,7 +28,7 @@ enum LuaToolsAuthError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingConfiguration:
-            return "LuaTools requires LUATOOLS_ANON_KEY in the app environment."
+            return "This build is missing the LuaTools client configuration. Reinstall a configured build."
         case .notSignedIn:
             return "Sign in with Discord first."
         case .portInUse:
@@ -62,8 +62,20 @@ actor LuaToolsAuth {
 
     static let supabaseURL = URL(string: "https://db.lua.tools")!
     static let apiBaseURL = URL(string: "https://lua.tools")!
-    static let anonKey = ProcessInfo.processInfo.environment["LUATOOLS_ANON_KEY"]?
-        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    // Finder launches do not inherit shell settings. Both OAuth and the
+    // usage client must use the same public key packaged before signing.
+    static let anonKey = clientKey(
+        bundled: Bundle.main.url(forResource: "LuaToolsClient", withExtension: "txt"),
+        environment: ProcessInfo.processInfo.environment["LUATOOLS_ANON_KEY"])
+
+    static func clientKey(bundled: URL?, environment: String?) -> String {
+        if let bundled, let value = try? String(contentsOf: bundled, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
+            return value
+        }
+        return environment?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
     static let callbackPort: UInt16 = 53789
     static let callbackURL = "http://localhost:53789/callback"
 

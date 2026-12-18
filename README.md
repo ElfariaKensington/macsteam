@@ -8,7 +8,9 @@ If you don't know what a Steam Unlock Client is, think 'SteamTools/OpenSteamTool
 
 This is a minimal unlock client, at the moment. It supports game ownership spoofing ('unlocking') and license injection/downloading. It also has an achievement schema fetcher that is, umm, heavily 'inspired' by the one used in [SLSSteam](https://github.com/AceSLS/SLSsteam) but is no where as good or as well tested as that component was re-engineered hastily over the course of a few hours so that I could release.... 
 
-There is also achievement spoofing: right-click a game in the Apps list and choose Achievements… to pick every achievement or just the ones you want. The same picker is available from the Achievements item in a game's Steam Properties sidebar. macSteam marks them as unlocked in Steam's local stats cache, so the game and the Steam library show them as earned. For games you own, tick “Upload to Steam profile” to store the selection on your Steam account as well; games you do not own stay local. Clearing a game's selection restores the achievements that were unlocked before.
+There is also achievement spoofing: right-click a game in the Apps list and choose Achievements… to pick every achievement or just the ones you want. The same picker is available from the Achievements item in a game's Steam Properties sidebar. macSteam marks them as unlocked in Steam's local stats cache, so the game and the Steam library show them as earned. For games you own, tick “Upload to Steam profile” to store the selection on your Steam account as well; games you do not own stay local. Clearing a game's selection keeps previous unlocks and progress recorded during play. If a previously selected achievement is earned again, the cache needs a distinct game-provided unlock time to distinguish it from a stale manual entry.
+
+Steam handles gameplay stats requests and in-game notifications directly. The library display refreshes from local progress when Steam saves it. A library refresh cannot create an in-game popup or recover an event the game never recorded.
 
 Other than that one thing, this is an original work. It is _not_ a port of OpenSteamTool or SLSSteam to macOS. 
 
@@ -78,6 +80,14 @@ The config app:
 cd macsteam-app
 bash make_app.sh
 ```
+
+LuaTools Discord sign-in and daily usage use the public anonymous client key.
+Supply it at build time through `LUATOOLS_ANON_KEY` or the ignored file
+`macsteam-app/.luatools-anon-key`. The app bundles this value before signing
+so Finder launches need no environment setup. Never use a user token or service
+key here. GitHub Actions reads the repository secret `LUATOOLS_ANON_KEY`.
+Release builds require it. Development builds without it warn and leave
+LuaTools authentication unavailable.
 
 There is also a science experiment in the repo, a macSteam launcher that does not modify the Steam app bundle in any way. It is included for the enjoyment of others, but is not intended to be used. 
 

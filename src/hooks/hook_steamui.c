@@ -215,15 +215,8 @@ static sx_key_cache_t g_key_cache;
 
 static int find_main_js_in_dir(const char *css_path, const char *ui_dir, size_t dir_len,
                                char sp_path[2048], struct stat *disk_st) {
-    // 1. Legacy sp.js
-    if (dir_len + 6 <= 2048) {
-        memcpy(sp_path, ui_dir, dir_len);
-        memcpy(sp_path + dir_len, "sp.js", 6);
-        if (stat(sp_path, disk_st) == 0 && S_ISREG(disk_st->st_mode))
-            return 1;
-    }
-
-    // 2. Vite chunk with matching stem: steamui/css/chunk~<hash>.css -> steamui/chunk~<hash>.js
+    // Prefer the matching Vite chunk even if a stale sp.js survived an update.
+    // steamui/css/chunk~<hash>.css -> steamui/chunk~<hash>.js
     const char *css_base = strrchr(css_path, '/');
     css_base = css_base ? css_base + 1 : css_path;
     size_t blen = strlen(css_base);
@@ -236,6 +229,14 @@ static int find_main_js_in_dir(const char *css_path, const char *ui_dir, size_t 
             if (stat(sp_path, disk_st) == 0 && S_ISREG(disk_st->st_mode))
                 return 1;
         }
+    }
+
+    // Legacy sp.js
+    if (dir_len + 6 <= 2048) {
+        memcpy(sp_path, ui_dir, dir_len);
+        memcpy(sp_path + dir_len, "sp.js", 6);
+        if (stat(sp_path, disk_st) == 0 && S_ISREG(disk_st->st_mode))
+            return 1;
     }
 
     // 3. Fallback: scan steamui/ for the largest chunk~*.js containing ShowCloudIssueDialog(

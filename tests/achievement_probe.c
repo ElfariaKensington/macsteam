@@ -437,6 +437,65 @@ static void test_full_cycle(void) {
     assert(access(state_path, F_OK) != 0);
 }
 
+// A game can update another achievement in the same 32-bit group while
+// a manual selection is active. Neither a refresh nor a clear may lose it.
+static void test_game_progress(void) {
+    char path[1200];
+    snprintf(path, sizeof(path), "%s/UserGameStats_42_123.bin", g_stats);
+    sx_bkv_node_t *cache = build_cache();
+    write_blob(path, cache);
+    sx_bkv_free(cache);
+
+    static int apps[] = {123};
+    static char *ids[] = {"ACH_A", "ACH_WIDE_9"};
+    sx_ach_app_t app = { .app_id = 123, .ids = ids, .id_count = 2 };
+    sx_config_t cfg = { .app_ids = apps, .app_count = 1, .ach_apps = &app, .ach_app_count = 1 };
+    sx_config_current = &cfg;
+    sx_ach_spoof_sync();
+
+    cache = read_blob(path);
+    sx_bkv_node_t *group = sx_bkv_child(cache, "0");
+    assert(sx_bkv_set_int(group, "data", 5));
+    assert(sx_bkv_set_int(sx_bkv_child(group, "AchievementTimes"), "2", 1700000000));
+    // Group 3 did not exist at snapshot time. Include a high bit without a time.
+    assert(sx_bkv_set_int(sx_bkv_child(cache, "3"), "data", (int32_t)0x80000200u));
+    write_blob(path, cache);
+    sx_bkv_free(cache);
+    sx_ach_spoof_sync();
+    cache = read_blob(path);
+    assert(node_int(cache, "0", "data") == 5);
+    assert(node_int(sx_bkv_child(cache, "0"), "AchievementTimes", "2") == 1700000000);
+    assert((uint32_t)node_int(cache, "3", "data") == 0x80000200u);
+    // Steam also records an unlock immediately before the user clears.
+    group = sx_bkv_child(cache, "0");
+    assert(sx_bkv_set_int(group, "data", 7));
+    assert(sx_bkv_set_int(sx_bkv_child(group, "AchievementTimes"), "1", 1700000001));
+    write_blob(path, cache);
+    sx_bkv_free(cache);
+
+    cfg.ach_app_count = 0;
+    sx_ach_spoof_sync();
+    cache = read_blob(path);
+    assert(node_int(cache, "0", "data") == 6);
+    assert(node_int(sx_bkv_child(cache, "0"), "AchievementTimes", "1") == 1700000001);
+    // A formerly selected achievement is now earned with its own real time.
+    group = sx_bkv_child(cache, "0");
+    assert(sx_bkv_set_int(group, "data", 7));
+    assert(sx_bkv_set_int(sx_bkv_child(group, "AchievementTimes"), "0", 1700000002));
+    write_blob(path, cache);
+    sx_bkv_free(cache);
+
+    sx_ach_spoof_startup_sync();
+    cache = read_blob(path);
+    assert(node_int(cache, "0", "data") == 7);
+    assert(node_int(sx_bkv_child(cache, "0"), "AchievementTimes", "0") == 1700000002);
+    assert(node_int(sx_bkv_child(cache, "0"), "AchievementTimes", "2") == 1700000000);
+    assert((uint32_t)node_int(cache, "3", "data") == 0x80000000u);
+    assert(node_int(cache, "9", "data") == 42);
+    sx_bkv_free(cache);
+    sx_config_current = NULL;
+}
+
 static void test_create_missing_cache(void) {
     char schema_path[1200], cache_path[1200];
     snprintf(schema_path, sizeof(schema_path), "%s/UserGameStatsSchema_456.bin", g_stats);
@@ -509,6 +568,7 @@ int main(void) {
     test_apply_restore();
     test_config_parse();
     test_full_cycle();
+    test_game_progress();
     test_create_missing_cache();
 
     puts("Achievement spoof checks passed");

@@ -25,6 +25,8 @@ jobs:
 
       - name: Build config app
         working-directory: macsteam-app
+        env:
+          LUATOOLS_ANON_KEY: ${{ secrets.LUATOOLS_ANON_KEY }}
         run: ./make_app.sh
 
       - name: Package app

@@ -2,6 +2,16 @@ import XCTest
 @testable import MacsteamApp
 
 final class LuaToolsFixesTests: XCTestCase {
+    func testClientConfigurationForFinderAndDevelopmentLaunches() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        XCTAssertEqual(LuaToolsAuth.clientKey(bundled: nil, environment: nil), "")
+        XCTAssertEqual(LuaToolsAuth.clientKey(bundled: file, environment: " dev "), "dev")
+        try " client\n".write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(LuaToolsAuth.clientKey(bundled: file, environment: nil), "client")
+        XCTAssertEqual(LuaToolsAuth.clientKey(bundled: file, environment: "other"), "client")
+    }
+
     @MainActor
     func testFixDetailSheetFittingWidthIsBounded() {
         let fix = LuaToolsFix(id: "x", title: "x", description: "description",

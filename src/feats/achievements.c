@@ -196,6 +196,52 @@ static int orig_time(const sx_ach_orig_t *orig, uint32_t bit, int32_t *out) {
     return 0;
 }
 
+// Keep progress Steam has recorded since the first manual edit. A stale
+// client can flush previously selected bits on exit, so those bits require
+// a new game timestamp. Never promote our own placeholder to an earned time.
+static int preserve_game_progress(const sx_bkv_node_t *root, state_entry_t *entry) {
+    sx_ach_stat_t stat = { .stat_id = entry->stat_id };
+    sx_ach_orig_t live;
+    sx_ach_capture(root, &stat, &live);
+    if (!live.present) return 0;
+
+    sx_ach_orig_t *saved = &entry->orig;
+    uint32_t previous = saved->present ? (uint32_t)saved->data : 0;
+    uint32_t earned = previous;
+    int changed = 0;
+    for (unsigned bit = 0; bit < SX_ACH_MAX_BITS; bit++) {
+        uint32_t flag = 1u << bit;
+        if (!((uint32_t)live.data & flag)) continue;
+        int32_t when = 0, prior = 0;
+        int has_prior = orig_time(saved, bit, &prior);
+        int dated = orig_time(&live, bit, &when) && when > 0 &&
+                    when != (int32_t)SX_ACH_FALLBACK_UNLOCK_TIME;
+        // A timestamp can exist even on a locked bit in the original file.
+        if ((entry->spoofed_mask & flag) && (!dated || when == prior)) continue;
+        if (when == (int32_t)SX_ACH_FALLBACK_UNLOCK_TIME) continue;
+        earned |= flag;
+        if (entry->spoofed_mask & flag) {
+            entry->spoofed_mask &= ~flag;
+            changed = 1;
+        }
+        if (!dated || (has_prior && prior == when) ||
+            ((previous & flag) && prior > 0)) continue;
+        int i = 0;
+        while (i < saved->time_count && saved->times[i].bit != (int)bit) i++;
+        if (i >= SX_ACH_MAX_BITS) continue;
+        if (i == saved->time_count) saved->time_count++;
+        saved->times[i].bit = (int)bit;
+        saved->times[i].time = when;
+        changed = 1;
+    }
+    if (earned != previous) {
+        saved->section_present = saved->present = 1;
+        saved->data = (int32_t)earned;
+        changed = 1;
+    }
+    return changed;
+}
+
 int sx_ach_apply(sx_bkv_node_t *cache_root, const sx_ach_stat_t *stat,
                  const sx_ach_orig_t *orig, uint32_t unlock_time) {
     if (!cache_root || !stat || !orig || !stat->bits) return 0;
@@ -203,7 +249,8 @@ int sx_ach_apply(sx_bkv_node_t *cache_root, const sx_ach_stat_t *stat,
     char key[16];
     stat_key(stat->stat_id, key, sizeof(key));
     uint32_t valid = stat->valid_mask ? stat->valid_mask : bit_mask(stat->bits);
-    uint32_t mask = stat->selected & valid;
+    uint32_t base = orig->present ? (uint32_t)orig->data : 0;
+    uint32_t mask = stat->selected & valid & ~base;
 
     if (!orig->section_present && mask == 0) {
         if (!sx_bkv_child(cache_root, key)) return 0;
@@ -215,7 +262,6 @@ int sx_ach_apply(sx_bkv_node_t *cache_root, const sx_ach_stat_t *stat,
     if (!sec) return 0;
 
     int changed = 0;
-    uint32_t base = orig->present ? (uint32_t)orig->data : 0;
     uint32_t wanted = base | mask;
     sx_bkv_node_t *data = sx_bkv_child(sec, "data");
     if (!data || data->type != SX_BKV_INT || (uint32_t)data->v.i32 != wanted) {
@@ -538,6 +584,8 @@ static int sync_cache_file(int app_id, uint32_t account_id,
             if (!known) continue;
             known->orig = orig;
             *state_dirty = 1;
+        } else if (preserve_game_progress(root, known)) {
+            *state_dirty = 1;
         }
 
         int changed = sx_ach_apply(root, &stats[i], &known->orig,
@@ -787,6 +835,7 @@ static int restore_disabled(const sx_config_t *cfg, int *state_dirty, int startu
                 state_entry_t *candidate = &g_entries[j];
                 if (candidate->app_id != app_id ||
                     candidate->account_id != account_id) continue;
+                if (preserve_game_progress(root, candidate)) *state_dirty = 1;
                 changed |= sx_ach_restore(root, candidate->stat_id, &candidate->orig);
             }
         }

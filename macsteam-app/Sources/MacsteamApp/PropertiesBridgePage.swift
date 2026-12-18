@@ -525,10 +525,25 @@ final class SharedContextAchievementBridge {
 
 @MainActor
 final class SteamQueryCacheAchievementBridge {
+    private struct FileStamp: Equatable {
+        let inode: ino_t
+        let seconds: Int
+        let nanoseconds: Int
+        let size: off_t
+
+        init?(_ url: URL) {
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else { return nil }
+            inode = info.st_ino
+            seconds = info.st_mtimespec.tv_sec
+            nanoseconds = info.st_mtimespec.tv_nsec
+            size = info.st_size
+        }
+    }
+
     private struct CachedStatsFile {
-        let mtimeSeconds: Int64
-        let mtimeNanoseconds: Int64
-        let size: Int
+        let stats: FileStamp
+        let schema: FileStamp
         let earned: [String: Int]
     }
 
@@ -536,8 +551,7 @@ final class SteamQueryCacheAchievementBridge {
     private var lastPayload: String?
     private var fileCache: [String: CachedStatsFile] = [:]
 
-    private func loadEarnedMap() -> [String: [String: [String: Int]]] {
-        let statsDir = Paths.steamRoot.appendingPathComponent("appcache/stats")
+    func loadEarnedMap(in statsDir: URL) -> [String: [String: [String: Int]]] {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: statsDir.path) else {
             return [:]
         }
@@ -548,24 +562,17 @@ final class SteamQueryCacheAchievementBridge {
             guard parts.count == 2, let accountID = UInt64(parts[0]), let appID = Int(parts[1]), appID > 0 else { continue }
 
             let url = statsDir.appendingPathComponent(name)
-            var info = stat()
-            guard lstat(url.path, &info) == 0 else { continue }
-            let mtimeSeconds = Int64(info.st_mtimespec.tv_sec)
-            let mtimeNanoseconds = Int64(info.st_mtimespec.tv_nsec)
-            let size = Int(info.st_size)
-
+            // Steam may write stats first and download or replace the schema later.
+            // A failed read during either write must never freeze an empty result.
+            let schemaURL = statsDir.appendingPathComponent("UserGameStatsSchema_\(appID).bin")
+            guard let stats = FileStamp(url), let schema = FileStamp(schemaURL) else { continue }
             let earned: [String: Int]
-            if let cached = fileCache[name],
-               cached.mtimeSeconds == mtimeSeconds,
-               cached.mtimeNanoseconds == mtimeNanoseconds,
-               cached.size == size {
+            if let cached = fileCache[name], cached.stats == stats, cached.schema == schema {
                 earned = cached.earned
             } else {
-                earned = Self.parseStatsFile(url: url, appID: appID)
-                fileCache[name] = CachedStatsFile(mtimeSeconds: mtimeSeconds,
-                                                  mtimeNanoseconds: mtimeNanoseconds,
-                                                  size: size,
-                                                  earned: earned)
+                guard let parsed = Self.parseStatsFile(url: url, schemaURL: schemaURL) else { continue }
+                earned = parsed
+                fileCache[name] = CachedStatsFile(stats: stats, schema: schema, earned: earned)
             }
             if !earned.isEmpty {
                 let acctKey = String(accountID)
@@ -577,12 +584,13 @@ final class SteamQueryCacheAchievementBridge {
         return result
     }
 
-    private static func parseStatsFile(url: URL, appID: Int) -> [String: Int] {
+    private static func parseStatsFile(url: URL, schemaURL: URL) -> [String: Int]? {
         guard let data = try? Data(contentsOf: url),
               let cache = try? BKV.parse(data),
-              let defs = try? AchievementCatalog.load(appID: appID) else {
-            return [:]
+              let schema = try? BKV.parse(Data(contentsOf: schemaURL)) else {
+            return nil
         }
+        let defs = AchievementCatalog.parse(schema)
         var earned: [String: Int] = [:]
         for def in defs {
             guard def.bit >= 0 && def.bit < 32,
@@ -609,26 +617,35 @@ final class SteamQueryCacheAchievementBridge {
         let configuredApps = Set(cfg.apps).union(cfg.achievementSpoof.keys).sorted().map(String.init)
         let hidden = AchievementSpoofState.suppressedAchievements(
             selections: cfg.achievementSpoof)
-        let earnedByAcct = loadEarnedMap()
+        let earnedByAcct = loadEarnedMap(in: Paths.steamRoot.appendingPathComponent("appcache/stats"))
         let payloadObj: [String: Any] = [
             "configured": configuredApps,
             "spoof": spoofMap,
             "hidden": hidden,
             "earned": earnedByAcct,
         ]
-        guard let jsonData = try? JSONSerialization.data(withJSONObject: payloadObj),
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: payloadObj, options: [.sortedKeys]),
               let json = String(data: jsonData, encoding: .utf8) else { return }
         if self.targetID == targetID && self.lastPayload == json {
             return
         }
 
-        let expression = """
+        let expression = Self.refreshExpression(json: json)
+        if await SharedContextAchievementBridge.evaluateStatus(expression: expression, endpoint: endpoint, session: session) == "installed" {
+            self.targetID = targetID
+            self.lastPayload = json
+        }
+    }
+
+    static func refreshExpression(json: String) -> String {
+        """
         (() => {
           const payload = \(json);
           window.__macsteamAchConfigured = payload.configured || [];
           window.__macsteamAchSpoofMap = payload.spoof || {};
           window.__macsteamAchHiddenMap = payload.hidden || {};
-          window.__macsteamAchEarnedByAcct = payload.earned || {};
+          const previousEarned = window.__macsteamAchEarnedByAcct || {};
+          const earned = payload.earned || {};
           window.__macsteamAchAdded = window.__macsteamAchAdded || {};
           const findQC = () => {
             if (window.__macsteamQC && typeof window.__macsteamQC.getQueryCache === "function") return window.__macsteamQC;
@@ -654,14 +671,36 @@ final class SteamQueryCacheAchievementBridge {
           };
           const qc = findQC();
           if (!qc) return "pending";
+          window.__macsteamAchEarnedByAcct = earned;
+
+          // Current Steam merges local progress with its server response.
+          // Refresh the matching account's native local query when the game
+          // writes new progress. Steam owns the result and all notifications.
+          const queries = qc.getQueryCache().getAll();
+          for (const q of queries) {
+            const key = q.queryKey;
+            if (!Array.isArray(key) || key[0] !== "achievements" || key[2] !== "local_user_achievements") continue;
+            const app = String(key[1]);
+            let account;
+            try { account = (BigInt(key[3]) - 76561197960265728n).toString(); } catch { continue; }
+            const before = previousEarned[account]?.[app];
+            const current = earned[account]?.[app];
+            if (JSON.stringify(before) === JSON.stringify(current)) continue;
+            qc.invalidateQueries?.({queryKey: key, exact: true});
+          }
 
           const applyForApp = (appid) => {
             if (window.__macsteamQApplying) return;
             const numId = Number(appid);
             const strId = String(appid);
             const allQ = qc.getQueryCache().getAll();
-            const schemaQ = allQ.find(x => Array.isArray(x.queryKey) && x.queryKey[0] === "achievements" && x.queryKey[1] === numId && x.queryKey[2] === "schema");
-            const userQ = allQ.find(x => Array.isArray(x.queryKey) && x.queryKey[0] === "achievements" && x.queryKey[1] === numId && x.queryKey[2] === "user_achievements");
+            const appQueries = allQ.filter(x => Array.isArray(x.queryKey) && x.queryKey[0] === "achievements" && Number(x.queryKey[1]) === numId);
+            const schemaQ = appQueries.find(x => x.queryKey[2] === "schema_v2" && x.state?.data)
+                || appQueries.find(x => x.queryKey[2] === "schema");
+            const users = appQueries.filter(x => x.queryKey[2] === "user_achievements" && x.state?.data);
+            // Do not guess which profile to edit on a comparison page.
+            if (users.length !== 1) return;
+            const userQ = users[0];
             const schema = schemaQ && schemaQ.state && schemaQ.state.data;
             const user = userQ && userQ.state && userQ.state.data;
             if (!schema || !user) return;
@@ -675,7 +714,8 @@ final class SteamQueryCacheAchievementBridge {
             const hiddenEntry = (window.__macsteamAchHiddenMap || {})[strId];
             const hiddenSet = Array.isArray(hiddenEntry) ? new Set(hiddenEntry) : null;
             const acctEarned = acctId ? ((window.__macsteamAchEarnedByAcct || {})[acctId] || {})[strId] : null;
-            const added = window.__macsteamAchAdded[strId] || {};
+            const byAccount = window.__macsteamAchAdded[strId] || {};
+            const added = byAccount[acctId || "unknown"] || {};
             const isConfigured = configuredSet.has(strId);
             if (!spoofEntry && !acctEarned && !isConfigured && !hiddenSet && Object.keys(added).length === 0) return;
 
@@ -690,8 +730,12 @@ final class SteamQueryCacheAchievementBridge {
             for (const g of schema.groups || []) {
               for (const a of g.achievements || []) {
                 const k = String(a.internal_key);
+                const earnedHit = acctEarned && Object.prototype.hasOwnProperty.call(acctEarned, a.api_name);
+                const earnedTime = earnedHit ? acctEarned[a.api_name] : 0;
+                // The cache writer reserves this timestamp for manual entries.
+                const gameDated = earnedTime > 0 && earnedTime !== 1191999600;
                 const hiddenHit = hiddenSet && hiddenSet.has(a.api_name);
-                if (hiddenHit) {
+                if (hiddenHit && !gameDated) {
                   // macSteam unlocked this one earlier and it is no longer
                   // selected. Steam may still cache it as unlocked.
                   if (nextAch[k]) {
@@ -700,16 +744,16 @@ final class SteamQueryCacheAchievementBridge {
                   }
                   continue;
                 }
-                const earnedHit = acctEarned && Object.prototype.hasOwnProperty.call(acctEarned, a.api_name);
                 const spoofHit = spoofAll || (spoofSet && spoofSet.has(a.api_name));
                 if (earnedHit || spoofHit) {
                   wantKeys.add(k);
-                  if (!nextAch[k] || !nextAch[k].unlocked) {
-                    const t = (earnedHit && acctEarned[a.api_name]) ? acctEarned[a.api_name] : now;
-                    nextAch[k] = { internal_key: a.internal_key, unlocked: true, unlock_time: t };
-                    added[k] = true;
+                  if (!nextAch[k]?.unlocked || (gameDated && added[k] && nextAch[k].unlock_time !== earnedTime)) {
+                    const t = earnedHit ? earnedTime : now;
+                    nextAch[k] = { ...nextAch[k], internal_key: a.internal_key, unlocked: true, unlock_time: t };
+                    if (!earnedHit || (spoofHit && !gameDated)) added[k] = true;
                     changed = true;
                   }
+                  if (gameDated) delete added[k];
                 }
               }
             }
@@ -720,8 +764,9 @@ final class SteamQueryCacheAchievementBridge {
                 changed = true;
               }
             }
-            window.__macsteamAchAdded[strId] = added;
 
+            byAccount[acctId || "unknown"] = added;
+            window.__macsteamAchAdded[strId] = byAccount;
             const prevGroups = user.groups || {};
             const nextGroups = { ...prevGroups };
             for (const g of schema.groups || []) {
@@ -761,7 +806,7 @@ final class SteamQueryCacheAchievementBridge {
               if (window.__macsteamQApplying) return;
               const key = event && event.query && event.query.queryKey;
               if (!Array.isArray(key) || key[0] !== "achievements") return;
-              if (key[2] !== "user_achievements" && key[2] !== "schema") return;
+              if (key[2] !== "user_achievements" && key[2] !== "schema" && key[2] !== "schema_v2") return;
               if (typeof window.__macsteamApplyForApp === "function") {
                 window.__macsteamApplyForApp(String(key[1]));
               }
@@ -781,10 +826,5 @@ final class SteamQueryCacheAchievementBridge {
           return "installed";
         })()
         """
-
-        if await SharedContextAchievementBridge.evaluateStatus(expression: expression, endpoint: endpoint, session: session) == "installed" {
-            self.targetID = targetID
-            self.lastPayload = json
-        }
     }
 }

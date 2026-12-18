@@ -79,6 +79,7 @@ int main(int argc, char **argv) {
     }
     char *all = sx_steamui_css_hide(css, cl, ptrs, 4, &hl);
     printf("idempotent %d\n", all && sx_steamui_css_hide(all, hl, ptrs, 4, &ol) == NULL);
+    if (argc == 3) return 0;
     char *out = sx_steamui_cloud_transform(js, jl, &ol);
     printf("cloud %d\n", out != NULL && ol > 0);
     if (out) { FILE *f = fopen(argv[3], "wb"); fwrite(out, 1, ol, f); fclose(f); }
@@ -88,12 +89,17 @@ int main(int argc, char **argv) {
     probe = root / 'harness'
     subprocess.run(CFLAGS + ['-I' + tmp, '-framework', 'JavaScriptCore', '-o', str(probe), str(harness),
                              *(str(repo / s) for s in SRC if 'hook_steamui' not in s)], check=True)
-    if (steamui / 'sp.js').exists():
+    # Several unrelated Vite chunks have same-stem stylesheets. Select the
+    # library bundle by the same marker as steam_bundle.py, never by sort order.
+    chunks = [p for p in steamui.glob('chunk~*.js')
+              if (steamui / 'css' / (p.stem + '.css')).is_file()
+              and b'ShowCloudIssueDialog(' in p.read_bytes()]
+    if len(chunks) == 1:
+        js_rel, css_rel = chunks[0].name, 'css/' + chunks[0].stem + '.css'
+    elif not chunks and (steamui / 'sp.js').is_file() and (steamui / 'css/sp.css').is_file():
         js_rel, css_rel = 'sp.js', 'css/sp.css'
     else:
-        chunks = sorted(p.name for p in steamui.glob('chunk~*.js') if (steamui / 'css' / (p.stem + '.css')).exists())
-        assert chunks, 'no sp.js or chunk~*.js + css pair in ' + str(steamui)
-        js_rel, css_rel = chunks[0], 'css/' + Path(chunks[0]).stem + '.css'
+        sys.exit('Expected one main Steam UI bundle in %s, found %s' % (steamui, chunks))
 
     cloud_out = root / 'cloud.js'
     env = dict(os.environ, HOME=str(root / 'home'))
@@ -124,6 +130,28 @@ int main(int argc, char **argv) {
             check(parsed.returncode == 0, 'Cloud-patched %s parses' % js_rel + (': ' + parsed.stderr[-300:] if parsed.returncode else ''))
         text = cloud_out.read_text(errors='replace')
         check('"IgnorePendingCloudSessions");else' in text, 'launch dialog continues without asking')
+
+    # The lender link also appears in Properties. Only the library row should
+    # match, even if the deprecated family sharing notice moves or disappears.
+    owner = ('t="#AppDetails_InSharedLibrary";const row="ownerRow";'
+             'render({className:cx(base,row),children:[link("#AppProperties_ChoosePreferredLender")]});')
+    warning = 'render({className:cx(base,"oldWarning"),children:t("#FamilyGroup_OldSharingWarning")});'
+    other = 'render({className:cx(base,"otherLink"),children:t("#AppProperties_ChoosePreferredLender")});'
+    fixture_js, fixture_css = root / 'fixture.js', root / 'fixture.css'
+    fixture_css.write_text('.ownerRow{}.oldWarning{}.otherLink{}')
+    for scenario, fragment, expected in [
+        ('no retirement notice', owner + other, 'ownerRow'),
+        ('distant retirement notice', owner + ' ' * 900 + warning, 'ownerRow'),
+        ('unrelated link next to notice', other + warning, ''),
+        ('conflicting rows', owner + owner.replace('row=', 'alt=').replace('base,row', 'base,alt')
+         .replace('ownerRow', 'otherLink') + warning, ''),
+    ]:
+        fixture_js.write_text(fragment)
+        lines = subprocess.check_output([str(probe), str(fixture_js), str(fixture_css)],
+                                        env=env, text=True, stderr=subprocess.DEVNULL).splitlines()
+        check('key SharedLibrary ' + expected in lines, 'owner row with ' + scenario)
+        if warning in fragment:
+            check('key OldSharingWarning oldWarning' in lines, 'notice with ' + scenario)
 
     # 3: end to end through the interposers, with a library inserted after macsteam's.
     lib = root / 'steamui_test.dylib'
@@ -171,6 +199,9 @@ int main(int argc, char **argv) { copy(argv[1], argv[2], 0); copy(argv[3], argv[
     support.mkdir(parents=True, exist_ok=True)
     (support / 'config.yaml').write_text('HideWhatsNew: yes\nHideCloudErrors: yes\n')
     original_js, original_css = (ui / js_rel).read_bytes(), (ui / css_rel).read_bytes()
+    if js_rel.startswith('chunk~'):
+        # Leftovers from a legacy installation must not shadow the current chunk.
+        (ui / 'sp.js').write_text('const stale = {SharedLibrary:"obsolete"};')
     for name in ('Steam Helper', 'Steam Helper GPU'):
         exe = root / name
         subprocess.run(['clang', '-o', str(exe), str(reader_c)], check=True)
@@ -182,7 +213,10 @@ int main(int argc, char **argv) { copy(argv[1], argv[2], 0); copy(argv[3], argv[
         if name == 'Steam Helper':
             check(js.endswith(b'/*outer*/') and js[:-9] == cloud_out.read_bytes() if cloud_out.exists() else False,
                   'Steam Helper: %s is Cloud-patched and the outer library still sees the patch' % js_rel)
-            check(b'/* macsteam */' in css and css.startswith(original_css), 'Steam Helper: %s gets the hide rule' % css_rel)
+            classes = [result.get(('key', key), '') for key in KEYS[:2]]
+            rule = css[len(original_css):].split(b'{')[0].split(b'\n')[-1].split(b',')
+            check(css.startswith(original_css) and all(c and b'.' + c.encode() in rule for c in classes),
+                  'Steam Helper: %s gets both sharing selectors' % css_rel)
         else:
             check(js == original_js + b'/*outer*/' and css == original_css,
                   'other processes get the original files')

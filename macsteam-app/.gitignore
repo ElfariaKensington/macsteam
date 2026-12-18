@@ -3,8 +3,12 @@
 *.app/
 *.bak
 .DS_Store
-Tests/
+Tests/**
+!Tests/MacsteamAppTests/
+!Tests/MacsteamAppTests/AchievementProgressTests.swift
 *.xcworkspace/
 xcuserdata/
 **/xcuserdata/
 DerivedData/
+
+/.luatools-anon-key

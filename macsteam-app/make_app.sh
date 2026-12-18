@@ -108,6 +108,8 @@ fi
 
 echo "APPL????" > "$APP/Contents/PkgInfo"
 
+python3 bundle_luatools.py "$APP/Contents/Resources"
+
 touch "$APP"
 
 codesign -fs - "$APP"

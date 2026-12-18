@@ -31,6 +31,9 @@ jobs:
 
       - name: Build config app
         working-directory: macsteam-app
+        env:
+          LUATOOLS_ANON_KEY: ${{ secrets.LUATOOLS_ANON_KEY }}
+          REQUIRE_LUATOOLS: "1"
         run: ./make_app.sh
 
       - name: Package DMG

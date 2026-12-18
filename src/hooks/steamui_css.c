@@ -87,13 +87,13 @@ static int resolve_token_or_literal(const char *js, size_t len, const char *tok,
 static int resolve_second_class_before(const char *js, size_t len, const char *anchor,
                                        size_t max_back, char out[64]) {
     size_t back = (size_t)(anchor - js) < max_back ? (size_t)(anchor - js) : max_back;
-    const char *lo = anchor - back;
-    for (const char *p = anchor; p >= lo + 10; p--) {
+    for (size_t distance = 10; distance <= back; distance++) {
+        const char *p = anchor - distance;
         if (memcmp(p, "className:", 10) != 0)
             continue;
         const char *q = p + 10;
         const char *open = memchr(q, '(', (size_t)(anchor - q));
-        if (!open || open > q + 16)
+        if (!open || open - q > 16)
             continue;
         const char *comma = memchr(open + 1, ',', (size_t)(anchor - open - 1));
         if (!comma)
@@ -110,16 +110,37 @@ static int resolve_second_class_before(const char *js, size_t len, const char *a
 // Resolve inlined Vite/Rolldown CSS class hashes via stable localization anchors.
 static int resolve_vite_key(const char *js, size_t len, const char *key, char out[64]) {
     if (strcmp(key, "OldSharingWarning") == 0) {
-        const char *a = memmem(js, len, "#FamilyGroup_OldSharingWarning", 30);
+        static const char warning[] = "#FamilyGroup_OldSharingWarning";
+        const char *a = memmem(js, len, warning, sizeof(warning) - 1);
         return a ? resolve_second_class_before(js, len, a, 256, out) : 0;
     }
     if (strcmp(key, "SharedLibrary") == 0) {
-        const char *warn = memmem(js, len, "#FamilyGroup_OldSharingWarning", 30);
-        if (!warn)
+        // The lender link also exists in Properties. Scope it to the shared
+        // game section, independently of the optional retirement notice.
+        static const char owner[] = "#AppDetails_InSharedLibrary";
+        static const char link[] = "#AppProperties_ChoosePreferredLender";
+        const char *cur = js, *end = js + len;
+        char match[64] = {0};
+        while (cur < end) {
+            const char *a = memmem(cur, (size_t)(end - cur), link, sizeof(link) - 1);
+            if (!a)
+                break;
+            // Do not reuse the same owner marker for the next link.
+            size_t back = (size_t)(a - cur) < 2048 ? (size_t)(a - cur) : 2048;
+            cur = a + sizeof(link) - 1;
+            if (!memmem(a - back, back, owner, sizeof(owner) - 1))
+                continue;
+            char candidate[64];
+            if (!resolve_second_class_before(js, len, a, back < 256 ? back : 256, candidate))
+                continue;
+            if (*match && strcmp(match, candidate) != 0)
+                return 0;
+            memcpy(match, candidate, strlen(candidate) + 1);
+        }
+        if (!*match)
             return 0;
-        size_t back = (size_t)(warn - js) < 600 ? (size_t)(warn - js) : 600;
-        const char *a = memmem(warn - back, back, "#AppProperties_ChoosePreferredLender", 36);
-        return a ? resolve_second_class_before(js, len, a, 256, out) : 0;
+        memcpy(out, match, sizeof(match));
+        return 1;
     }
     if (strcmp(key, "LibraryHomeWhatsNew") == 0) {
         const char *cur = js, *end = js + len;
@@ -138,8 +159,8 @@ static int resolve_vite_key(const char *js, size_t len, const char *key, char ou
         if (!a)
             return 0;
         size_t back = (size_t)(a - js) < 512 ? (size_t)(a - js) : 512;
-        const char *lo = a - back;
-        for (const char *p = a; p >= lo + 10; p--) {
+        for (size_t distance = 10; distance <= back; distance++) {
+            const char *p = a - distance;
             if (memcmp(p, "className:", 10) != 0)
                 continue;
             const char *q = p + 10;
