@@ -8,9 +8,16 @@ final class HubcapStoreBridge {
     private let installer = HubcapStoreInstaller()
     private let session: URLSession
     private var pages: [String: HubcapStorePage] = [:]
+    private var propertiesPages: [String: PropertiesBridgePage] = [:]
+    private let sharedAchBridge = SharedContextAchievementBridge()
+    private let steamQCAchBridge = SteamQueryCacheAchievementBridge()
+    private var bridgeSyncInFlight = false
+    private var lastBridgeSync = Date.distantPast
+    private let launchNonce: String
     private var lockFD: Int32 = -1
 
-    init() {
+    init(launchNonce: String = "") {
+        self.launchNonce = launchNonce
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -25,10 +32,18 @@ final class HubcapStoreBridge {
             try Paths.ensureDir(Paths.configDir)
             try executable.path.write(to: Paths.configDir.appendingPathComponent("hubcap-bridge.path"),
                                       atomically: true, encoding: .utf8)
+            // A newer config app takes ownership of the bridge. The running
+            // helper watches this value and exits so the new binary can run.
+            let nonce = UUID().uuidString
+            try Data(nonce.utf8).write(to: Paths.configDir.appendingPathComponent("hubcap-bridge.launch"),
+                                       options: .atomic)
+            // A helper from an older build predates the launch nonce; stop it
+            // so the new binary can take over the lock.
+            _ = Subprocess.run("/usr/bin/pkill", ["-f", "--hubcap-store-bridge"])
             try enableCEFDebugging(in: Paths.innerClientMacOS)
             let helper = Process()
             helper.executableURL = executable
-            helper.arguments = ["--hubcap-store-bridge"]
+            helper.arguments = ["--hubcap-store-bridge", nonce]
             var environment = ProcessInfo.processInfo.environment
             environment.removeValue(forKey: "DYLD_INSERT_LIBRARIES")
             environment.removeValue(forKey: "STEAM_APP_BUNDLE_PATH")
@@ -53,21 +68,34 @@ final class HubcapStoreBridge {
 
     func run() async {
         do { try Paths.ensureDir(Paths.configDir) } catch { return }
-        lockFD = open(Paths.configDir.appendingPathComponent("hubcap-bridge.lock").path,
-                      O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        let lockURL = Paths.configDir.appendingPathComponent("hubcap-bridge.lock")
+        // Give a stale helper a moment to notice the new launch nonce and exit.
+        for _ in 0..<60 {
+            lockFD = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
+            if lockFD >= 0 && flock(lockFD, LOCK_EX | LOCK_NB) == 0 { break }
+            if lockFD >= 0 { close(lockFD); lockFD = -1 }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
         guard lockFD >= 0 else { return }
         defer { close(lockFD); session.invalidateAndCancel() }
-        guard flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { return }
         var missed = 0
         while !Task.isCancelled {
+            if !launchNonce.isEmpty, Self.currentLaunchNonce() != launchNonce {
+                break
+            }
             do {
                 let (data, response) = try await session.data(from: URL(string: "http://127.0.0.1:8080/json/list")!)
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
                 let targets = try JSONDecoder().decode([Target].self, from: data)
                 missed = 0
                 let live = Set(targets.map(\.id))
+                var sharedEndpoint: (String, URL)?
+                var steamEndpoint: (String, URL)?
                 for id in pages.keys where !live.contains(id) || pages[id]?.closed == true {
                     pages.removeValue(forKey: id)?.close()
+                }
+                for id in propertiesPages.keys where !live.contains(id) || propertiesPages[id]?.closed == true {
+                    propertiesPages.removeValue(forKey: id)?.close()
                 }
                 for target in targets where target.type == "page" && Self.isStoreURL(target.url) {
                     guard pages[target.id] == nil, let endpoint = target.webSocketDebuggerUrl,
@@ -78,6 +106,43 @@ final class HubcapStoreBridge {
                     pages[target.id] = page
                     page.start()
                 }
+                for target in targets where target.type == "page" && Self.isPropertiesURL(target.url) {
+                    guard propertiesPages[target.id] == nil, let endpoint = target.webSocketDebuggerUrl,
+                          let url = URL(string: endpoint), url.scheme == "ws", url.port == 8080,
+                          ["127.0.0.1", "localhost", "[::1]"].contains(url.host ?? ""),
+                          url.path.hasPrefix("/devtools/page/") else { continue }
+                    let page = PropertiesBridgePage(socket: session.webSocketTask(with: url))
+                    propertiesPages[target.id] = page
+                    page.start()
+                }
+                if let shared = targets.first(where: { $0.title == "SharedJSContext" }),
+                   let url = Self.debuggerURL(shared) {
+                    sharedEndpoint = (shared.id, url)
+                }
+                if let steamWin = targets.first(where: { $0.title == "Steam" }),
+                   let url = Self.debuggerURL(steamWin) {
+                    steamEndpoint = (steamWin.id, url)
+                }
+                // Run the achievement UI patches off the discovery loop. They
+                // open their own WebSockets and can take seconds; awaiting them
+                // here delayed attaching to newly opened properties windows.
+                let sharedJob = sharedEndpoint
+                let steamJob = steamEndpoint
+                let syncDue = Date().timeIntervalSince(lastBridgeSync) >= 1.5
+                if syncDue, !bridgeSyncInFlight, sharedJob != nil || steamJob != nil {
+                    bridgeSyncInFlight = true
+                    lastBridgeSync = Date()
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if let (id, url) = sharedJob {
+                            await self.sharedAchBridge.sync(targetID: id, endpoint: url, session: self.session)
+                        }
+                        if let (id, url) = steamJob {
+                            await self.steamQCAchBridge.sync(targetID: id, endpoint: url, session: self.session)
+                        }
+                        self.bridgeSyncInFlight = false
+                    }
+                }
             } catch {
                 missed += 1
                 // Exit when Steam closes, with enough grace for its startup/relaunch. A slow
@@ -86,13 +151,32 @@ final class HubcapStoreBridge {
                     if Self.steamIsRunning() { missed = 0 } else { break }
                 }
             }
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .milliseconds(250))
         }
         pages.values.forEach { $0.close() }
+        propertiesPages.values.forEach { $0.close() }
     }
 
     nonisolated static func steamIsRunning() -> Bool {
         Subprocess.run("/usr/bin/pgrep", ["-x", "steam_osx"]).code == 0
+    }
+
+    static func isPropertiesURL(_ value: String) -> Bool {
+        value.hasPrefix("about:blank?createflags=4114")
+    }
+
+    private static func debuggerURL(_ target: Target) -> URL? {
+        guard let endpoint = target.webSocketDebuggerUrl,
+              let url = URL(string: endpoint), url.scheme == "ws", url.port == 8080,
+              ["127.0.0.1", "localhost", "[::1]"].contains(url.host ?? ""),
+              url.path.hasPrefix("/devtools/page/") else { return nil }
+        return url
+    }
+
+    private static func currentLaunchNonce() -> String {
+        (try? String(contentsOf: Paths.configDir.appendingPathComponent("hubcap-bridge.launch"),
+                     encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
     static func isStoreURL(_ value: String) -> Bool {
@@ -144,6 +228,7 @@ final class HubcapStoreBridge {
     private struct Target: Decodable {
         let id: String
         let type: String
+        let title: String?
         let url: String
         let webSocketDebuggerUrl: String?
     }
@@ -153,6 +238,7 @@ final class HubcapStoreBridge {
 private final class HubcapStorePage {
     private let socket: URLSessionWebSocketTask
     private let installer: HubcapStoreInstaller
+    private let fixes = HubcapStoreFixes()
     private var nextID = 0
     private var waiting: [Int: CheckedContinuation<Data, Error>] = [:]
     private var contexts: [Int: String] = [:]
@@ -274,7 +360,8 @@ private final class HubcapStorePage {
                   text.utf8.count <= 1024, let data = text.data(using: .utf8),
                   let request = try? JSONDecoder().decode(Request.self, from: data),
                   request.appID > 0, request.appID <= Int32.max, request.id.count <= 80,
-                  ["status", "add"].contains(request.action) else { return }
+                  (request.fixID?.count ?? 0) <= 80,
+                  Request.actions.contains(request.action) else { return }
             Task { await handle(request, context: context) }
         default: break
         }
@@ -287,8 +374,18 @@ private final class HubcapStorePage {
             let location = try await call("Runtime.evaluate", ["expression": "location.href", "contextId": context])
             let value = (location["result"] as? [String: Any])?["value"] as? String ?? ""
             guard HubcapStoreBridge.storeAppID(value) == request.appID, contexts[context] == topFrame else { return }
-            if request.action == "add" { try await installer.install(appID: request.appID) }
-            response = installer.status(appID: request.appID)
+            switch request.action {
+            case "fixes":
+                response = await fixes.list(appID: request.appID)
+            case "fix-permissions":
+                response = fixes.openPrivacyPane(request.fixID ?? "")
+            case "fix-manifest", "fix-install", "fix-undo":
+                guard let fixID = request.fixID, !fixID.isEmpty else { return }
+                response = await fixes.perform(request.action, appID: request.appID, fixID: fixID)
+            default:
+                if request.action == "add" { try await installer.install(appID: request.appID) }
+                response = installer.status(appID: request.appID)
+            }
         } catch { response = ["error": error.localizedDescription] }
         guard let data = try? JSONSerialization.data(withJSONObject: [request.id, response]) else { return }
         let arguments = String(decoding: data, as: UTF8.self)
@@ -300,5 +397,9 @@ private final class HubcapStorePage {
         let id: String
         let appID: Int
         let action: String
+        let fixID: String?
+
+        static let actions: Set<String> = ["status", "add", "fixes", "fix-manifest",
+                                           "fix-install", "fix-undo", "fix-permissions"]
     }
 }

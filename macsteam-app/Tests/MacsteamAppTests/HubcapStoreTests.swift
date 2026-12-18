@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 import Foundation
 @testable import MacsteamApp
@@ -195,5 +196,116 @@ final class HubcapStoreTests: XCTestCase {
         do { try await installer.install(appID: 42); XCTFail("Must reject rate limiting") }
         catch { XCTAssertTrue(error.localizedDescription.lowercased().contains("limit")) }
         XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), original)
+    }
+}
+
+final class StorePosterTests: XCTestCase {
+    @MainActor
+    func testUpdateButtonShape() async throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Requires AppKit capsule support") }
+        _ = NSApplication.shared
+        let button = makeButton(title: "Check for Updates…", target: nil, action: #selector(NSResponder.cancelOperation(_:)))
+        XCTAssertEqual(button.borderShape, .capsule)
+    }
+
+    @MainActor
+    func testOnlyOnePosterCanHoverAndReloadClearsIt() async throws {
+        try checkHover(complete: false)
+        try checkHover(complete: true)
+    }
+
+    @MainActor
+    private func checkHover(complete: Bool) throws {
+        _ = NSApplication.shared
+        let grid = StorePosterGrid(count: { 2 }) { _ in
+            .init(id: nil, name: "Test", detail: "", actionTitle: complete ? "Added" : "Add",
+                  enabled: !complete, complete: complete, action: {})
+        }
+        let collection = try XCTUnwrap(grid.documentView as? PosterCollectionView)
+        let items = (0...1).map {
+            grid.collectionView(collection, itemForRepresentedObjectAt: IndexPath(item: $0, section: 0))
+        }
+        let symbols = try items.map { item in
+            let button = try XCTUnwrap(item.view.subviews.compactMap { $0 as? NSButton }.first { !$0.isHidden })
+            return try XCTUnwrap(button.layer?.sublayers?.last)
+        }
+        XCTAssertEqual(symbols.map(\.opacity), [0, 0])
+        collection.showHover(on: items[0] as? HoverPoster)
+        XCTAssertEqual(symbols.map(\.opacity), [1, 0])
+        collection.showHover(on: items[1] as? HoverPoster)
+        XCTAssertEqual(symbols.map(\.opacity), [0, 1])
+        collection.reloadData()
+        XCTAssertEqual(symbols.map(\.opacity), [0, 0])
+    }
+
+    @MainActor
+    func testPosterActionAndCompletedState() async throws {
+        _ = NSApplication.shared
+        var clicks = 0
+        let grid = StorePosterGrid(count: { 4 }) { index in
+            .init(id: nil, name: "Test", detail: "", actionTitle: index == 0 ? "Add" : "Added",
+                  enabled: index == 0, complete: index == 1, adding: index == 3, action: { clicks += 1 })
+        }
+        let collection = try XCTUnwrap(grid.documentView as? NSCollectionView)
+        for index in 0...3 {
+            let item = grid.collectionView(collection,
+                                           itemForRepresentedObjectAt: IndexPath(item: index, section: 0))
+            item.view.frame = NSRect(x: 0, y: 0, width: 136, height: 253)
+            item.viewDidLayout()
+            let buttons = item.view.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHidden }
+            XCTAssertEqual(buttons.count, 1)
+            let button = try XCTUnwrap(buttons.first)
+            XCTAssertEqual(button.frame, NSRect(x: 0, y: 0, width: 136, height: 204))
+            XCTAssertTrue(button.title.isEmpty)
+            XCTAssertEqual(button.isEnabled, index == 0)
+            let symbol = try XCTUnwrap(button.layer?.sublayers?.last)
+            XCTAssertEqual(symbol.borderWidth, 0)
+            XCTAssertEqual(symbol.backgroundColor, NSColor.black.cgColor)
+            if index == 2 {
+                XCTAssertNil(symbol.sublayers?.first)
+            } else {
+                let mark = try XCTUnwrap(symbol.sublayers?.first as? CAShapeLayer)
+                XCTAssertEqual(mark.strokeColor, NSColor.white.cgColor)
+                let path = try XCTUnwrap(mark.path)
+                XCTAssertEqual(mark.animation(forKey: "adding") != nil, index == 3)
+                if index == 0 { XCTAssertEqual(path.boundingBox.height, 24) }
+                if index == 1 { XCTAssertEqual(path.boundingBox.height, 0) }
+            }
+            XCTAssertEqual(symbol.opacity, index == 3 ? 1 : 0)
+            let tint = try XCTUnwrap(symbol.superlayer?.sublayers?.dropLast().last)
+            XCTAssertEqual(tint.opacity, symbol.opacity)
+            XCTAssertEqual(symbol.cornerRadius, 26)
+            let gridView = try XCTUnwrap(collection as? PosterCollectionView)
+            gridView.showHover(on: try XCTUnwrap(item as? HoverPoster))
+            XCTAssertEqual(symbol.opacity, index == 2 ? 0 : 1)
+            XCTAssertEqual(tint.opacity, symbol.opacity)
+            gridView.clearHover()
+            XCTAssertEqual(symbol.opacity, index == 3 ? 1 : 0)
+            XCTAssertEqual(tint.opacity, symbol.opacity)
+            button.performClick(nil)
+            XCTAssertEqual(clicks, 1)
+        }
+    }
+}
+
+final class GalleryActionTests: XCTestCase {
+    @MainActor
+    func testGalleryMenusAndTargets() async throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ConfigStore(configFile: folder.appendingPathComponent("config.yaml"), backupDir: folder)
+        let list = AppCardListView(store: store)
+        var edits: [GameEditor.Kind] = []
+        var targets: [Int] = []
+        list.onEdit = { targets.append($0); edits.append($1) }
+        list.onFixes = { targets.append($0) }
+        let actions = GalleryActionsController(list: list, appID: 123)
+        let buttons = actions.view.subviews.compactMap { $0 as? NSButton }
+        XCTAssertEqual(buttons.map(\.title), ["Display achievements", "OnlineFix", "Fix the game",
+                                               "Copy AppID", "View in Store", "Remove"])
+        buttons.prefix(3).forEach { $0.performClick(nil) }
+        XCTAssertEqual(edits, [.achievements, .onlineFix])
+        XCTAssertEqual(targets, [123, 123, 123])
     }
 }

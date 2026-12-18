@@ -15,15 +15,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         HubcapStoreBridge.registerExecutable()
         updaterManager.start()
 
-        buildMenu()
-
         mainVC = MainViewController(store: store)
+        buildMenu()
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 820, height: 560),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 666),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
         window.title = appName
-        window.titleVisibility = .hidden
+        window.titleVisibility = .visible
         window.tabbingMode = .disallowed
         window.contentViewController = mainVC
 
@@ -39,17 +38,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
         window.toolbarStyle = .unified
+        window.titlebarSeparatorStyle = .none
 
         window.setFrameAutosaveName("MacsteamMainWindow.v2")
         if !window.setFrameUsingName(window.frameAutosaveName) {
-            window.setContentSize(NSSize(width: 820, height: 560))
+            window.setContentSize(NSSize(width: 1040, height: 666))
             window.center()
         }
 
         window.makeKeyAndOrderFront(nil)
+
+    }
+
+    private func presentPicker(appID: Int) {
+        store.load()
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        mainVC.showEditor(appID, kind: .achievements)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first(where: { $0.scheme == "macsteam" }),
+              url.host == "achievements",
+              let appID = Int(url.lastPathComponent) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.presentPicker(appID: appID)
+        }
+    }
 
     @objc private func checkForUpdatesMenu() {
         updaterManager.checkForUpdates()
@@ -104,7 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                          action: #selector(MainViewController.importZip), keyEquivalent: "i").target = nil
         fileMenu.addItem(.separator())
         let removeItem = fileMenu.addItem(withTitle: "Remove",
-                         action: Selector(("removeApps:")), keyEquivalent: String(UnicodeScalar(NSDeleteCharacter)!))
+                         action: #selector(DeletingOutlineView.removeApps(_:)), keyEquivalent: String(UnicodeScalar(NSDeleteCharacter)!))
         removeItem.keyEquivalentModifierMask = [.command]
         removeItem.target = nil
         fileMenuItem.submenu = fileMenu
@@ -121,6 +138,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: "Delete", action: #selector(NSText.delete(_:)), keyEquivalent: "")
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Search Apps", action: #selector(MainViewController.findApps),
+                         keyEquivalent: "f").target = mainVC
         editMenuItem.submenu = editMenu
 
         let windowMenuItem = NSMenuItem()
