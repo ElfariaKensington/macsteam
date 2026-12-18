@@ -23,11 +23,29 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     private let store: ConfigStore
 
     private var appIDs: [Int] { store.config.apps }
-    private var nodes: [AppNode] = []
+    private(set) var games: [AppNode] = []
+    private(set) var filteredGames: [AppNode] = []
+    private var query = ""
+    private var reloading = false
+    private var expandedBeforeSearch: Set<Int>?
+
+    var onChange: (() -> Void)?
+    var onFixes: ((Int) -> Void)?
+    var onDLC: ((Int) -> Void)?
+    var onEdit: ((Int, GameEditor.Kind) -> Void)?
+    var onMetadata: ((Int) -> Void)?
+
+    var selectedID: Int? {
+        guard outline.numberOfSelectedRows == 1 else { return nil }
+        return rowAppID(outline.selectedRow)
+    }
 
     private let art = StoreArtLoader()
 
     private var emptyState: EmptyStateView!
+    private let noResults = EmptyStateView(symbol: "magnifyingglass",
+                                           prompt: "No matching games",
+                                           hint: "Try another name or App ID.")
 
     private static let minRowHeight: CGFloat = 48
     private static let maxRowHeight: CGFloat = 160
@@ -66,6 +84,7 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.hasVerticalScroller = true
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
         scroll.drawsBackground = false
@@ -112,12 +131,14 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         list.addSubview(footerDivider)
         list.addSubview(sizeBar)
         list.addSubview(emptyState)
+        list.addSubview(noResults)
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: list.topAnchor),
             scroll.leadingAnchor.constraint(equalTo: list.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: list.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: footerDivider.topAnchor),
 
+            footerDivider.heightAnchor.constraint(equalToConstant: 1),
             footerDivider.leadingAnchor.constraint(equalTo: list.leadingAnchor),
             footerDivider.trailingAnchor.constraint(equalTo: list.trailingAnchor),
             footerDivider.bottomAnchor.constraint(equalTo: sizeBar.topAnchor, constant: -8),
@@ -128,6 +149,8 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
             emptyState.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
             emptyState.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
+            noResults.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+            noResults.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
         ])
 
         self.listView = list
@@ -142,7 +165,6 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
         outline.dataSource = self
         outline.delegate = self
-        outline.doubleAction = nil
         outline.onDeleteKey = { [weak self] in self?.removeSelected() }
         outline.menu = makeContextMenu()
 
@@ -167,16 +189,12 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         rowHeight = h
         sizeSlider.doubleValue = Double(h)
         outline.rowHeight = h
-        let expanded = expandedAppIDs()
-        outline.reloadData()
-        for node in nodes where expanded.contains(node.appID) { outline.expandItem(node) }
+        reloadRows()
     }
 
     private func applyRowHeight() {
         outline.rowHeight = rowHeight
-        let expanded = expandedAppIDs()
-        outline.reloadData()
-        for node in nodes where expanded.contains(node.appID) { outline.expandItem(node) }
+        reloadRows()
         UserDefaults.standard.set(Double(rowHeight), forKey: Self.rowHeightDefaultsKey)
     }
 
@@ -186,25 +204,75 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         return min(max(CGFloat(stored), minRowHeight), maxRowHeight)
     }
 
-    private func updateEmptyState() { emptyState.isHidden = !appIDs.isEmpty }
-
     private func reloadTree() {
-        let expanded = expandedAppIDs()
         rebuildTree()
-        outline.reloadData()
-        for node in nodes where expanded.contains(node.appID) {
-            outline.expandItem(node)
-        }
-        updateEmptyState()
+        reloadRows()
     }
 
-    private func expandedAppIDs() -> Set<Int> {
-        var ids = Set<Int>()
-        for node in nodes where outline.isItemExpanded(node) { ids.insert(node.appID) }
-        return ids
+    // Filtering hides roots only. A matching parent always owns its complete DLC
+    // list, including children that do not match the query.
+    private func reloadRows() {
+        let selected = Set(outline.selectedRowIndexes.compactMap { rowAppID($0) })
+        var expanded = Set(filteredGames.filter { outline.isItemExpanded($0) }.map(\.appID))
+        if query.isEmpty {
+            expanded = expandedBeforeSearch ?? expanded
+            expandedBeforeSearch = nil
+            filteredGames = games
+        } else {
+            if expandedBeforeSearch == nil { expandedBeforeSearch = expanded }
+            filteredGames = games.filter { node in
+                let childMatches = node.dlc.contains { matches($0.appID) }
+                if childMatches { expanded.insert(node.appID) }
+                return childMatches || matches(node.appID)
+            }
+        }
+
+        reloading = true
+        outline.reloadData()
+        for node in filteredGames where expanded.contains(node.appID) { outline.expandItem(node) }
+        let indexes = IndexSet((0..<outline.numberOfRows).filter { row in
+            guard let id = rowAppID(row) else { return false }
+            return selected.contains(id)
+        })
+        outline.selectRowIndexes(indexes, byExtendingSelection: false)
+        reloading = false
+        emptyState.isHidden = !games.isEmpty
+        noResults.isHidden = games.isEmpty || !filteredGames.isEmpty
+        onChange?()
+    }
+
+    private func matches(_ id: Int) -> Bool {
+        String(id).contains(query) || displayName(for: id).localizedStandardContains(query)
     }
 
     // MARK: - public
+
+    func filter(_ text: String) {
+        let next = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard query != next else { return }
+        query = next
+        reloadRows()
+    }
+
+    func image(for id: Int) -> NSImage? { art.image(for: id) }
+
+    func selectGame(_ id: Int) {
+        for node in filteredGames {
+            let row: Int
+            if node.appID == id {
+                row = outline.row(forItem: node)
+            } else if let child = node.dlc.first(where: { $0.appID == id }) {
+                outline.expandItem(node)
+                row = outline.row(forItem: child)
+            } else {
+                continue
+            }
+            guard row >= 0 else { return }
+            outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            outline.scrollRowToVisible(row)
+            return
+        }
+    }
 
     func refresh() {
         reloadTree()
@@ -219,6 +287,11 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         var nodeByID: [Int: AppNode] = [:]
         var order: [AppNode] = []
 
+        let included = Set(appIDs)
+        func isNestableDLC(_ id: Int) -> Bool {
+            guard let parent = store.config.appParents[id], parent != id else { return false }
+            return included.contains(parent)
+        }
         for id in appIDs where !isNestableDLC(id) {
             let node = AppNode(appID: id)
             nodeByID[id] = node
@@ -234,12 +307,7 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
                 order.append(node)
             }
         }
-        nodes = order
-    }
-
-    private func isNestableDLC(_ id: Int) -> Bool {
-        guard let parent = store.config.appParents[id] else { return false }
-        return appIDs.contains(parent)
+        games = order
     }
 
     // MARK: - store resolution
@@ -248,10 +316,20 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         art.load(appIDs, artWidth: Self.decodeWidth,
                  onName: { [weak self] id, _ in
                      guard let self else { return }
-                     self.applyToRows(appID: id) { $0.setName(self.displayName(for: id)) }
+                     if self.query.isEmpty {
+                         self.applyToRows(appID: id) { $0.setName(self.displayName(for: id)) }
+                         if let selected = self.selectedID,
+                            selected == id || selected == self.store.config.appParents[id] { self.onChange?() }
+                     } else {
+                         self.reloadRows()
+                     }
+                     self.onMetadata?(id)
                  },
                  onArt: { [weak self] id, image in
-                     self?.applyToRows(appID: id) { $0.setArt(image) }
+                     guard let self else { return }
+                     self.applyToRows(appID: id) { $0.setArt(image) }
+                     self.onMetadata?(id)
+                     if self.selectedID == id { self.onChange?() }
                  })
     }
 
@@ -283,24 +361,18 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     // A base game takes its nested DLC with it; a DLC row goes alone. Selection can mix
     // both. The store owns the change (removeApps drops each app's depot-key group).
     private func removeSelected() {
-        let rows = targetRows()
-        guard !rows.isEmpty else { NSSound.beep(); return }
+        remove(ids: outline.selectedRowIndexes.compactMap { rowAppID($0) })
+    }
 
-        var removed = Set<Int>()
-        for row in rows {
-            switch outline.item(atRow: row) {
-            case let node as AppNode:
-                removed.insert(node.appID)
-                for child in node.dlc { removed.insert(child.appID) }
-            case let child as DLCNode:
-                removed.insert(child.appID)
-            default:
-                break
-            }
+    func removeGame(_ id: Int) { remove(ids: [id]) }
+
+    private func remove(ids: [Int]) {
+        var removed = Set(ids)
+        for node in games where removed.contains(node.appID) {
+            removed.formUnion(node.dlc.map(\.appID))
         }
-        guard !removed.isEmpty else { NSSound.beep(); return }
-
         let removedList = appIDs.filter { removed.contains($0) }
+        guard !removedList.isEmpty else { NSSound.beep(); return }
         if let gate = confirmRemoval, !gate(removedList) { return }
 
         guard performRemoval?(removedList) ?? false else { return }
@@ -316,7 +388,54 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         return selected.sorted()
     }
 
-    @objc private func removeMenuItem() { removeSelected() }
+    @objc private func configureAchievements(_ sender: NSMenuItem) {
+        onEdit?(sender.tag, .achievements)
+    }
+
+    @objc private func configureOnlineFix(_ sender: NSMenuItem) {
+        onEdit?(sender.tag, .onlineFix)
+    }
+
+    func populateOptions(_ editor: GameEditor, id: Int) {
+        let options = store.config.onlineFixGames[id] ?? OnlineFixOptions()
+        let labels = ["Enable OnlineFix", "Keep original App ID", "At startup",
+                      "Steam Overlay", "Controller input", "Stats"]
+        let values = [store.config.onlineFixGames[id] != nil, options.keepRealAppID,
+                      options.startupAppID, options.overlayAppID, options.inputAppID, options.statsAppID]
+        let controls = zip(labels, values).map { label, value in
+            let toggle = NSSwitch()
+            toggle.setAccessibilityLabel(label)
+            toggle.state = value ? .on : .off
+            return toggle
+        }
+        let rows = zip(labels, controls).map { SettingRow(title: $0, control: $1) }
+        editor.showOptions(rows) { [weak self] in
+            self?.saveOptions(id: id, controls: controls)
+        }
+    }
+
+    private func saveOptions(id: Int, controls: [NSSwitch]) {
+        do {
+            try store.mutate { config in
+                config.onlineFixGames[id] = controls[0].state == .on ? OnlineFixOptions(
+                    keepRealAppID: controls[1].state == .on,
+                    startupAppID: controls[2].state == .on,
+                    overlayAppID: controls[3].state == .on,
+                    inputAppID: controls[4].state == .on,
+                    statsAppID: controls[5].state == .on) : nil
+            }
+        } catch {
+            let failure = NSAlert()
+            failure.messageText = "Couldn’t save OnlineFix settings"
+            failure.informativeText = error.localizedDescription
+            failure.runModal()
+        }
+    }
+
+    @objc private func removeMenuItem(_ sender: NSMenuItem) {
+        guard let ids = sender.representedObject as? [Int] else { return }
+        remove(ids: ids)
+    }
 
     // MARK: - naming
 
@@ -329,19 +448,19 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
     // DLC count nested under a base game, for the removal confirmation copy.
     func dlcCount(for appID: Int) -> Int {
-        nodes.first { $0.appID == appID }?.dlc.count ?? 0
+        games.first { $0.appID == appID }?.dlc.count ?? 0
     }
 
     // MARK: - NSOutlineView data source
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
-        if item == nil { return nodes.count }
+        if item == nil { return filteredGames.count }
         if let node = item as? AppNode { return node.dlc.count }
         return 0
     }
 
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
-        if item == nil { return nodes[index] }
+        if item == nil { return filteredGames[index] }
         let node = item as! AppNode
         return node.dlc[index]
     }
@@ -353,6 +472,10 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
     // MARK: - NSOutlineView delegate
 
+    func outlineViewSelectionDidChange(_ notification: Notification) {
+        if !reloading { onChange?() }
+    }
+
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         let artSize = NSSize(width: artWidth, height: artHeight)
         let cell = (outlineView.makeView(withIdentifier: Self.cellID, owner: self) as? AppRowCell)
@@ -363,10 +486,14 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
         if let node = item as? AppNode {
             cell.configure(name: displayName(for: node.appID), appID: node.appID,
-                           art: art.image(for: node.appID), isDLC: false)
+                           art: art.image(for: node.appID), isDLC: false, dlcCount: node.dlc.count)
         } else if let child = item as? DLCNode {
             cell.configure(name: displayName(for: child.appID), appID: child.appID,
                            art: art.image(for: child.appID), isDLC: true)
+        }
+        cell.actions = { [weak self] in
+            guard let id = (item as? AppNode)?.appID ?? (item as? DLCNode)?.appID else { return nil }
+            return self?.menu(for: id)
         }
         return cell
     }
@@ -375,27 +502,77 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 // MARK: - Context menu
 
 extension AppCardListView: NSMenuDelegate {
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
-        let rows = targetRows()
-        guard !rows.isEmpty else { return }
-
-        let title = removeMenuTitle(for: rows)
-        let item = NSMenuItem(title: title, action: #selector(removeMenuItem), keyEquivalent: "")
-        item.target = self
-        menu.addItem(item)
+    func menu(for id: Int) -> NSMenu {
+        let menu = NSMenu()
+        populate(menu, ids: [id])
+        return menu
     }
 
-    private func removeMenuTitle(for rows: [Int]) -> String {
-        if rows.count == 1, case let node as AppNode = outline.item(atRow: rows[0]) {
-            let n = node.dlc.count
-            if n > 0 { return "Remove \(displayName(for: node.appID)) and \(n) DLC" }
-            return "Remove \(displayName(for: node.appID))"
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        populate(menu, ids: targetRows().compactMap { rowAppID($0) })
+    }
+
+    @objc private func browseFixes(_ sender: NSMenuItem) { onFixes?(sender.tag) }
+    @objc private func revealDLC(_ sender: NSMenuItem) { onDLC?(sender.tag) }
+    @objc private func copyID(_ sender: NSMenuItem) { copyAppID(sender.tag) }
+    func copyAppID(_ id: Int) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(String(id), forType: .string)
+    }
+    @objc private func openStore(_ sender: NSMenuItem) { viewInStore(sender.tag) }
+    func viewInStore(_ id: Int) {
+        if let url = URL(string: "https://store.steampowered.com/app/\(id)/") {
+            NSWorkspace.shared.open(url)
         }
-        if rows.count == 1, case let child as DLCNode = outline.item(atRow: rows[0]) {
-            return "Remove \(displayName(for: child.appID))"
+    }
+
+    private func populate(_ menu: NSMenu, ids: [Int]) {
+        guard let first = ids.first else { return }
+        if ids.count == 1 {
+            func add(_ title: String, _ symbol: String, _ action: Selector) {
+                let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+                item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+                item.target = self
+                item.tag = first
+            }
+            if let node = games.first(where: { $0.appID == first }) {
+                if (1...0xffffff).contains(first), first != 480 {
+                    add("Achievements…", "trophy", #selector(configureAchievements(_:)))
+                    add("OnlineFix…", "network", #selector(configureOnlineFix(_:)))
+                }
+                add("Game Fixes…", "cross.case", #selector(browseFixes(_:)))
+                if !node.dlc.isEmpty {
+                    let submenu = NSMenu()
+                    for dlc in node.dlc {
+                        let item = submenu.addItem(withTitle: displayName(for: dlc.appID),
+                                                   action: #selector(revealDLC(_:)), keyEquivalent: "")
+                        item.target = self
+                        item.tag = dlc.appID
+                    }
+                    let parent = menu.addItem(withTitle: "Downloadable Content", action: nil, keyEquivalent: "")
+                    parent.image = NSImage(systemSymbolName: "shippingbox", accessibilityDescription: nil)
+                    parent.submenu = submenu
+                }
+                menu.addItem(.separator())
+            }
+            add("Copy App ID", "doc.on.doc", #selector(copyID(_:)))
+            add("View in Store", "bag", #selector(openStore(_:)))
+            menu.addItem(.separator())
         }
-        return "Remove \(rows.count) Items"
+
+        let title: String
+        if ids.count == 1 {
+            let count = dlcCount(for: first)
+            title = "Remove \(displayName(for: first))" + (count > 0 ? " and \(count) DLC" : "")
+        } else {
+            title = "Remove \(ids.count) Items"
+        }
+        let item = NSMenuItem(title: title, action: #selector(removeMenuItem(_:)), keyEquivalent: "")
+        item.target = self
+        item.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+        item.representedObject = ids
+        menu.addItem(item)
     }
 }
 
@@ -428,6 +605,15 @@ final class AppRowCell: NSTableCellView {
     private let art = NSImageView()
     private let placeholder = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
+    private let detailLabel = NSTextField(labelWithString: "")
+
+    var actions: (() -> NSMenu?)?
+    private lazy var more = NSButton(image: NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Game Actions")!,
+                                     target: self, action: #selector(showMenu))
+
+    @objc private func showMenu() {
+        actions?()?.popUp(positioning: nil, at: NSPoint(x: 0, y: more.bounds.minY), in: more)
+    }
 
     // Held so the row can be resized (via the size slider) after construction.
     private var artWidthConstraint: NSLayoutConstraint!
@@ -456,14 +642,31 @@ final class AppRowCell: NSTableCellView {
         nameLabel.font = .systemFont(ofSize: 14, weight: .semibold)
         nameLabel.textColor = .labelColor
         nameLabel.lineBreakMode = .byTruncatingTail
-        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+        detailLabel.font = .systemFont(ofSize: 12)
+        detailLabel.textColor = .secondaryLabelColor
+        detailLabel.lineBreakMode = .byTruncatingTail
+        for label in [nameLabel, detailLabel] {
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        let labels = NSStackView(views: [nameLabel, detailLabel])
+        labels.orientation = .vertical
+        labels.alignment = .leading
+        labels.spacing = 2
+        labels.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(art)
         addSubview(placeholder)
-        addSubview(nameLabel)
+        addSubview(labels)
+        more.isBordered = false
+        more.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(more)
 
         artWidthConstraint = art.widthAnchor.constraint(equalToConstant: artSize.width)
         artHeightConstraint = art.heightAnchor.constraint(equalToConstant: artSize.height)
+        artWidthConstraint.priority = .init(999)
+        artHeightConstraint.priority = .init(999)
+        art.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        art.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
 
         NSLayoutConstraint.activate([
             art.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
@@ -474,9 +677,16 @@ final class AppRowCell: NSTableCellView {
             placeholder.centerXAnchor.constraint(equalTo: art.centerXAnchor),
             placeholder.centerYAnchor.constraint(equalTo: art.centerYAnchor),
 
-            nameLabel.leadingAnchor.constraint(equalTo: art.trailingAnchor, constant: 14),
-            nameLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
+            art.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor, constant: -8),
+            art.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.48),
+            art.heightAnchor.constraint(equalTo: art.widthAnchor, multiplier: 215.0 / 460.0),
+            labels.leadingAnchor.constraint(equalTo: art.trailingAnchor, constant: 12),
+            labels.centerYAnchor.constraint(equalTo: centerYAnchor),
+            labels.trailingAnchor.constraint(equalTo: more.leadingAnchor, constant: -8),
+            more.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            more.centerYAnchor.constraint(equalTo: centerYAnchor),
+            more.widthAnchor.constraint(equalToConstant: 28),
+            more.heightAnchor.constraint(equalToConstant: 26),
         ])
     }
 
@@ -487,10 +697,12 @@ final class AppRowCell: NSTableCellView {
         artHeightConstraint.constant = size.height
     }
 
-    func configure(name: String, appID: Int, art image: NSImage?, isDLC: Bool) {
+    func configure(name: String, appID: Int, art image: NSImage?, isDLC: Bool, dlcCount: Int = 0) {
         nameLabel.stringValue = name.isEmpty ? "App \(appID)" : name
         nameLabel.font = .systemFont(ofSize: 14, weight: isDLC ? .regular : .semibold)
 
+        let suffix = isDLC ? "DLC" : "\(dlcCount) DLC"
+        detailLabel.stringValue = "App ID \(appID)  ·  \(suffix)"
         setArt(image)
     }
 
