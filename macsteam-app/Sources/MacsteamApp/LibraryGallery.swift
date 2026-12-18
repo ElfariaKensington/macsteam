@@ -60,6 +60,13 @@ final class LibraryArtwork: NSView {
         }
     }
 
+    func replaceHero(_ image: CGImage?, transition: CATransition?) {
+        if let transition { picture.add(transition, forKey: "heroDissolve") }
+        picture.contentsGravity = .resizeAspectFill
+        picture.contents = image
+        placeholder.isHidden = image != nil
+    }
+
     func cancel() {
         request?.cancel()
         currentID = nil
@@ -72,7 +79,9 @@ private extension SteamStoreClient {
         let file = hero ? "library_hero.jpg" : "library_600x900.jpg"
         let path = (hero ? info?.heroPath : info?.coverPath) ?? file
         let root = "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/\(id)/"
-        for name in path == file ? [file] : [path, file] {
+        var candidates = path == file ? [file] : [path, file]
+        if hero { candidates.append("header.jpg") }
+        for name in candidates {
             guard !Task.isCancelled else { break }
             guard let data = await imageData(for: root + name), !Task.isCancelled,
                   let source = CGImageSourceCreateWithData(data as CFData, nil) else { continue }
@@ -99,6 +108,8 @@ protocol HoverPoster: AnyObject {
 // Only a real mouse move may reveal a poster action.
 final class PosterCollectionView: NSCollectionView {
     private weak var hovered: HoverPoster?
+    var onPreviewChanged: ((Int) -> Void)?
+    private var previewTask: Task<Void, Never>?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -125,14 +136,23 @@ final class PosterCollectionView: NSCollectionView {
             clearHover()
             return
         }
-        showHover(on: poster)
+        showHover(on: poster, at: path.item)
     }
 
-    func showHover(on poster: HoverPoster?) {
-        guard hovered !== poster else { return }
+    func showHover(on poster: HoverPoster?, at index: Int? = nil) {
+        if let poster, hovered === poster { return }
+        previewTask?.cancel()
+        previewTask = nil
         hovered?.setHovered(false)
         hovered = poster
         hovered?.setHovered(true)
+        guard let poster, let index else { return }
+        // Ignore brief crossings without delaying the action overlay.
+        previewTask = Task { [weak self, weak poster] in
+            do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+            guard let self, let poster, self.hovered === poster else { return }
+            self.onPreviewChanged?(index)
+        }
     }
 
     @objc func clearHover() { showHover(on: nil) }
@@ -359,6 +379,18 @@ final class GalleryHeader: NSView {
 
     override var isFlipped: Bool { true }
     private let banner = LibraryArtwork(radius: 0)
+    private var heroRequest: Task<Void, Never>?
+    private var requestedID: Int?
+    private var presentedID: Int?
+    private var loadedHeroID: Int?
+    private var pendingCaption: (() -> Void)?
+    var loadHero: @MainActor (Int) async -> CGImage? = { await SteamStoreClient.shared.libraryArt($0, hero: true) }
+    private static let heroes: NSCache<NSNumber, CGImage> = {
+        let cache = NSCache<NSNumber, CGImage>()
+        cache.totalCostLimit = 48 * 1024 * 1024
+        cache.countLimit = 8
+        return cache
+    }()
     private var backdrop: NSView?
     private let shade = CAGradientLayer()
     private let title = NSTextField(labelWithString: "")
@@ -389,6 +421,8 @@ final class GalleryHeader: NSView {
             addSubview(banner)
         }
         banner.layer?.addSublayer(shade)
+        title.wantsLayer = true
+        details.wantsLayer = true
         title.textColor = .white
         title.lineBreakMode = .byTruncatingTail
         details.textColor = .white
@@ -464,6 +498,65 @@ final class GalleryHeader: NSView {
         }
     }
 
+    // Keep the current artwork and controls together until the next image is ready.
+    private func present(_ id: Int, fallback: NSImage?, caption: @escaping () -> Void) {
+        if requestedID == id {
+            if presentedID == id { caption() }
+            else { pendingCaption = caption }
+            return
+        }
+        heroRequest?.cancel()
+        requestedID = id
+        pendingCaption = caption
+        if loadedHeroID == id {
+            pendingCaption = nil
+            caption()
+            return
+        }
+        if presentedID == nil {
+            caption()
+            pendingCaption = nil
+            presentedID = id
+        }
+        if let cached = Self.heroes.object(forKey: NSNumber(value: id)) {
+            commitHero(cached, id: id)
+            return
+        }
+        let load = loadHero
+        heroRequest = Task { [weak self] in
+            let image = await load(id)
+            guard !Task.isCancelled, let self, self.requestedID == id else { return }
+            if let image {
+                Self.heroes.setObject(image, forKey: NSNumber(value: id), cost: image.bytesPerRow * image.height)
+            }
+            self.commitHero(image ?? fallback?.cgImage(forProposedRect: nil, context: nil, hints: nil), id: id)
+        }
+    }
+
+    private func commitHero(_ image: CGImage?, id: Int) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        var transition: CATransition?
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.38
+            fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0, 0.18, 1)
+            transition = fade
+            if presentedID != id {
+                title.layer?.add(fade, forKey: "heroDissolve")
+                details.layer?.add(fade, forKey: "heroDissolve")
+            }
+        }
+        loadedHeroID = id
+        banner.replaceHero(image, transition: transition)
+        presentedID = id
+        pendingCaption?()
+        pendingCaption = nil
+        needsLayout = true
+        CATransaction.commit()
+    }
+
     func updateStore(id: Int, name: String, bannerCount: Int, all: Bool, searching: Bool) {
         storeMode = true
         let hide = all || searching
@@ -471,10 +564,13 @@ final class GalleryHeader: NSView {
         heading.stringValue = searching ? "Search Results" : all ? "All Games" : "Featured Games"
         showAll.title = all ? "Featured" : "Show All"
         showAll.isHidden = searching
-        title.stringValue = name
-        details.stringValue = "App ID \(id)"
         arrows.forEach { $0.isHidden = hide || bannerCount < 2 }
-        if !hide { banner.display(id, hero: true, header: nil) }
+        if !hide {
+            present(id, fallback: nil) { [weak self] in
+                self?.title.stringValue = name
+                self?.details.stringValue = "App ID \(id)"
+            }
+        }
         needsLayout = true
     }
 
@@ -487,27 +583,34 @@ final class GalleryHeader: NSView {
         showAll.isHidden = searching
         if let game, !hide {
             let id = game.appID
-            title.stringValue = list.displayName(for: id)
-            title.toolTip = title.stringValue
-            self.list = list
-            metadata = "App ID \(id)" + (game.dlc.isEmpty ? "" : "   ·   \(game.dlc.count) DLC")
-            if id != appID {
-                countTask?.cancel()
-                appID = id
-                achievementCount = nil
-                countTask = Task { [weak self] in
-                    let count = await Task.detached(priority: .utility) {
-                        try? AchievementCatalog.load(appID: id).count
-                    }.value
-                    guard !Task.isCancelled, let self, self.appID == id else { return }
-                    self.achievementCount = count
-                    self.updateDetails()
-                }
+            present(id, fallback: list.image(for: id)) { [weak self, weak list] in
+                guard let self, let list else { return }
+                self.applyCaption(game, list: list)
             }
-            updateDetails()
-            banner.display(id, hero: true, header: list.image(for: id))
         }
         needsLayout = true
+    }
+
+    private func applyCaption(_ game: AppNode, list: AppCardListView) {
+        let id = game.appID
+        title.stringValue = list.displayName(for: id)
+        title.toolTip = title.stringValue
+        self.list = list
+        metadata = "App ID \(id)" + (game.dlc.isEmpty ? "" : "   ·   \(game.dlc.count) DLC")
+        if id != appID {
+            countTask?.cancel()
+            appID = id
+            achievementCount = nil
+            countTask = Task { [weak self] in
+                let count = await Task.detached(priority: .utility) {
+                    try? AchievementCatalog.load(appID: id).count
+                }.value
+                guard !Task.isCancelled, let self, self.appID == id else { return }
+                self.achievementCount = count
+                self.updateDetails()
+            }
+        }
+        updateDetails()
     }
 
     private func updateDetails() {
@@ -563,6 +666,7 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
     private var games: [AppNode] = []
     private var all = false
     private var query = ""
+    private var lastBannerID: Int?
     private(set) var currentID: Int?
     var onArtwork: ((Bool) -> Void)?
     var hasArtwork: Bool { !all && query.isEmpty && !games.isEmpty }
@@ -578,6 +682,11 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
         grid.register(PosterItem.self, forItemWithIdentifier: reuse)
         grid.dataSource = self
         grid.delegate = self
+        grid.onPreviewChanged = { [weak self] index in
+            guard let self, self.hasArtwork, self.games.indices.contains(index) else { return }
+            self.lastBannerID = self.games[index].appID
+            self.renderBanner()
+        }
         scroll.automaticallyAdjustsContentInsets = false
         scroll.documentView = grid
         addSubview(scroll)
@@ -592,6 +701,7 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
         header.onStep = { [weak self] in self?.step($0) }
         header.onAll = { [weak self] in
             guard let self else { return }
+            self.grid.clearHover()
             self.all.toggle()
             self.updateHeader()
             self.scroll.contentView.scroll(to: .zero)
@@ -617,7 +727,7 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
             reload()
             return
         }
-        if currentID == id { updateHeader() }
+        if bannerGame?.appID == id { renderBanner() }
         for case let item as PosterItem in grid.visibleItems() where item.id == id {
             if let game = games.first(where: { $0.appID == id }) { item.configure(game, list: list) }
         }
@@ -625,20 +735,29 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
 
     func select(_ id: Int) {
         guard let i = games.firstIndex(where: { $0.appID == id }) else { return }
+        lastBannerID = id
         currentID = id
         grid.selectionIndexPaths = [IndexPath(item: i, section: 0)]
         updateHeader()
     }
     private func step(_ delta: Int) {
         guard !games.isEmpty else { return }
-        let index = games.firstIndex { $0.appID == currentID } ?? 0
+        let index = games.firstIndex { $0.appID == (lastBannerID ?? currentID) } ?? 0
         select(games[(index + delta + games.count) % games.count].appID)
     }
     private func updateHeader() {
         onArtwork?(hasArtwork)
-        header.update(games.first { $0.appID == currentID }, list: list,
-                      count: games.count, all: all, searching: !query.isEmpty)
+        renderBanner()
         needsLayout = true
+    }
+
+    private var bannerGame: AppNode? {
+        if let lastBannerID, let game = games.first(where: { $0.appID == lastBannerID }) { return game }
+        return games.first { $0.appID == currentID }
+    }
+
+    private func renderBanner() {
+        header.update(bannerGame, list: list, count: games.count, all: all, searching: !query.isEmpty)
     }
 
     override func layout() {
@@ -662,6 +781,7 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
     }
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
         guard let i = indexPaths.first?.item, games.indices.contains(i) else { return }
+        lastBannerID = games[i].appID
         currentID = games[i].appID
         updateHeader()
     }
