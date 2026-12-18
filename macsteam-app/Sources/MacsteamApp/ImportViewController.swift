@@ -10,7 +10,7 @@ private extension ImportPlan {
         guard let app = mainAppID else {
             return "No app id in the file, can't import"
         }
-        var parts = ["App \(app)"]
+        var parts = ["App ID \(app)"]
         if dlcAppIDs.count == 1 { parts.append("1 DLC") }
         else if dlcAppIDs.count > 1 { parts.append("\(dlcAppIDs.count) DLC") }
         let keys = depotKeys.count
@@ -33,9 +33,11 @@ final class ImportViewController: NSViewController {
 
     // Hidden until a batch loads; the drop well already prompts.
     private var reviewCaption: NSTextField!
-    private var addButton: NSButton!
+    private let clearButton = NSButton()
+    private let sizeButton = NSButton()
+    private let sizePopover = NSPopover()
+    private let headerDivider = NSBox()
     private var reviewCard: PaneDropView!
-    private var listBar: NSView!
 
     private var successView: NSView!
     private var successTitle: NSTextField!
@@ -49,11 +51,20 @@ final class ImportViewController: NSViewController {
 
     private let art = StoreArtLoader()
 
-    let reviewUndoManager = UndoManager()
+    private let reviewUndoManager = UndoManager()
+    override var undoManager: UndoManager? { reviewUndoManager }
+    var onClose: (() -> Void)?
+
+    func prepareForPresentation() {
+        _ = view
+        if !successView.isHidden { setState(.empty) }
+    }
+
+    override func cancelOperation(_ sender: Any?) { onClose?() }
 
     private static let minRowHeight: CGFloat = 48
     private static let maxRowHeight: CGFloat = 160
-    private static let defaultRowHeight: CGFloat = 104
+    private static let defaultRowHeight: CGFloat = 86
     private static let snapDistance: CGFloat = 3
     private static let rowHeightDefaultsKey = "ImportRowHeight"
     private var rowHeight: CGFloat = ImportViewController.loadRowHeight()
@@ -84,7 +95,17 @@ final class ImportViewController: NSViewController {
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 690, height: 520))
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 530, height: 428))
+        let title = NSTextField(labelWithString: "Import Apps")
+        title.font = .systemFont(ofSize: 16, weight: .semibold)
+        let close = NSButton(image: NSImage(systemSymbolName: "xmark.circle.fill",
+                                            accessibilityDescription: "Close Import Apps")!,
+                             target: self, action: #selector(cancelOperation(_:)))
+        close.isBordered = false
+        close.contentTintColor = .secondaryLabelColor
+        close.symbolConfiguration = .init(pointSize: 18, weight: .medium)
+        close.toolTip = "Close Import Apps"
+        close.setAccessibilityLabel("Close Import Apps")
 
         dropView = DropZoneView()
         dropView.translatesAutoresizingMaskIntoConstraints = false
@@ -102,19 +123,42 @@ final class ImportViewController: NSViewController {
 
         statusLabel = NSTextField(labelWithString: "")
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        statusLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        statusLabel.font = .systemFont(ofSize: 13)
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.textColor = .labelColor
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.maximumNumberOfLines = 1
 
-        reviewCaption = settingsGroupLabel("Review")
+        reviewCaption = NSTextField(labelWithString: "Review")
+        reviewCaption.font = .systemFont(ofSize: 20, weight: .bold)
         reviewCaption.translatesAutoresizingMaskIntoConstraints = false
+        headerDivider.boxType = .separator
 
-        addButton = makeButton(title: "Add Zips…", target: self, action: #selector(pickZipAction))
+        clearButton.title = "Clear All"
+        clearButton.applyCapsuleStyle()
+        clearButton.target = self
+        clearButton.action = #selector(clearReview)
 
-        listBar = makeListBar()
+        sizeButton.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: "Review row size")
+        sizeButton.imagePosition = .imageOnly
+        sizeButton.isBordered = false
+        sizeButton.contentTintColor = .secondaryLabelColor
+        sizeButton.target = self
+        sizeButton.action = #selector(showSizePopover)
+        sizeButton.toolTip = "Review row size"
+        let sizeController = NSViewController()
+        sizeController.view = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 52))
+        let sizeBar = makeListBar()
+        sizeController.view.addSubview(sizeBar)
+        NSLayoutConstraint.activate([
+            sizeBar.centerXAnchor.constraint(equalTo: sizeController.view.centerXAnchor),
+            sizeBar.centerYAnchor.constraint(equalTo: sizeController.view.centerYAnchor),
+        ])
+        sizePopover.contentViewController = sizeController
+        sizePopover.behavior = .transient
 
         let scroll = makeScrollView()
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
 
         reviewCard = PaneDropView()
@@ -127,7 +171,8 @@ final class ImportViewController: NSViewController {
         reviewTable.rowHeight = rowHeight
         reviewTable.allowsMultipleSelection = false
         reviewTable.allowsEmptySelection = true
-        reviewTable.style = .inset
+        reviewTable.style = .fullWidth
+        reviewTable.intercellSpacing = .zero
         reviewTable.selectionHighlightStyle = .regular
         reviewTable.backgroundColor = .clear
         reviewTable.dataSource = self
@@ -145,17 +190,12 @@ final class ImportViewController: NSViewController {
 
         scroll.documentView = reviewTable
         reviewCard.addSubview(scroll)
-        reviewCard.addSubview(listBar)
 
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: reviewCard.topAnchor),
             scroll.leadingAnchor.constraint(equalTo: reviewCard.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: reviewCard.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: listBar.topAnchor, constant: -6),
-
-            listBar.leadingAnchor.constraint(equalTo: reviewCard.leadingAnchor),
-            listBar.trailingAnchor.constraint(equalTo: reviewCard.trailingAnchor),
-            listBar.bottomAnchor.constraint(equalTo: reviewCard.bottomAnchor),
+            scroll.bottomAnchor.constraint(equalTo: reviewCard.bottomAnchor),
         ])
 
         applyButton = makeButton(title: "Import", target: self, action: #selector(applyAction))
@@ -171,67 +211,81 @@ final class ImportViewController: NSViewController {
         footerDivider.translatesAutoresizingMaskIntoConstraints = false
 
         let M: CGFloat = Metrics.paneMargin
+        for button in [pickButton!, clearButton, applyButton!] {
+            button.controlSize = .large
+        }
+        for subview in [title, close, dropView!, pickButton!, spinner!, statusLabel!, reviewCaption!,
+                        sizeButton, headerDivider, reviewCard!, successView!, footerDivider!,
+                        clearButton, applyButton!] as [NSView] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(subview)
+        }
 
-        root.addSubview(dropView)
-        root.addSubview(pickButton)
-        root.addSubview(spinner)
-        root.addSubview(statusLabel)
-        root.addSubview(reviewCaption)
-        root.addSubview(addButton)
-        root.addSubview(reviewCard)
-        root.addSubview(successView)
-        root.addSubview(footerDivider)
-        root.addSubview(applyButton)
-
+        let preferredHeight = dropView.heightAnchor.constraint(equalTo: root.heightAnchor, multiplier: 0.23)
+        preferredHeight.priority = .init(490)
         NSLayoutConstraint.activate([
-            dropView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: M),
-            dropView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -M),
-
-            footerDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            footerDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            footerDivider.bottomAnchor.constraint(equalTo: applyButton.topAnchor, constant: -12),
-
-            applyButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -M),
-            applyButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -M),
+            title.leadingAnchor.constraint(equalTo: dropView.leadingAnchor, constant: 4),
+            title.centerYAnchor.constraint(equalTo: root.topAnchor, constant: 26),
+            close.trailingAnchor.constraint(equalTo: dropView.trailingAnchor),
+            close.centerYAnchor.constraint(equalTo: title.centerYAnchor),
+            close.widthAnchor.constraint(equalToConstant: 28),
+            close.heightAnchor.constraint(equalToConstant: 28),
+            dropView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
+            dropView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
+            dropView.widthAnchor.constraint(lessThanOrEqualToConstant: 900),
+            spinner.centerYAnchor.constraint(equalTo: statusLabel.centerYAnchor),
+            spinner.trailingAnchor.constraint(equalTo: statusLabel.leadingAnchor, constant: -8),
         ])
 
         emptyStateConstraints = [
-            dropView.topAnchor.constraint(equalTo: root.topAnchor, constant: M),
-            dropView.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -20),
-
+            dropView.topAnchor.constraint(equalTo: root.topAnchor, constant: 52),
+            dropView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -42),
             pickButton.centerXAnchor.constraint(equalTo: dropView.centerXAnchor),
-            pickButton.topAnchor.constraint(equalTo: dropView.centerYAnchor, constant: 44),
-
-            statusLabel.topAnchor.constraint(equalTo: pickButton.bottomAnchor, constant: 8),
+            pickButton.centerYAnchor.constraint(equalTo: dropView.centerYAnchor, constant: 59),
+            pickButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 156),
+            statusLabel.topAnchor.constraint(equalTo: dropView.bottomAnchor, constant: 12),
             statusLabel.centerXAnchor.constraint(equalTo: dropView.centerXAnchor),
-
-            spinner.centerYAnchor.constraint(equalTo: pickButton.centerYAnchor),
-            spinner.leadingAnchor.constraint(equalTo: pickButton.trailingAnchor, constant: 12),
+            statusLabel.widthAnchor.constraint(lessThanOrEqualTo: dropView.widthAnchor, constant: -56),
         ]
 
         reviewStateConstraints = [
-            addButton.topAnchor.constraint(equalTo: root.topAnchor, constant: M),
-            addButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -M),
+            preferredHeight,
+            dropView.heightAnchor.constraint(greaterThanOrEqualToConstant: 104),
+            dropView.heightAnchor.constraint(lessThanOrEqualToConstant: 142),
+            pickButton.trailingAnchor.constraint(equalTo: dropView.trailingAnchor, constant: -20),
+            pickButton.centerYAnchor.constraint(equalTo: dropView.centerYAnchor),
+            pickButton.widthAnchor.constraint(equalToConstant: 130),
+            dropView.topAnchor.constraint(equalTo: root.topAnchor, constant: 52),
+            reviewCaption.topAnchor.constraint(equalTo: dropView.bottomAnchor, constant: 16),
+            reviewCaption.leadingAnchor.constraint(equalTo: dropView.leadingAnchor),
+            sizeButton.leadingAnchor.constraint(equalTo: reviewCaption.trailingAnchor, constant: 10),
+            sizeButton.centerYAnchor.constraint(equalTo: reviewCaption.centerYAnchor),
+            statusLabel.firstBaselineAnchor.constraint(equalTo: reviewCaption.firstBaselineAnchor),
+            statusLabel.trailingAnchor.constraint(equalTo: dropView.trailingAnchor),
+            spinner.leadingAnchor.constraint(greaterThanOrEqualTo: sizeButton.trailingAnchor, constant: 10),
 
-            reviewCaption.firstBaselineAnchor.constraint(equalTo: addButton.firstBaselineAnchor),
-            reviewCaption.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: M),
+            headerDivider.heightAnchor.constraint(equalToConstant: 1),
+            footerDivider.heightAnchor.constraint(equalToConstant: 1),
+            headerDivider.topAnchor.constraint(equalTo: reviewCaption.bottomAnchor, constant: 10),
+            headerDivider.leadingAnchor.constraint(equalTo: dropView.leadingAnchor),
+            headerDivider.trailingAnchor.constraint(equalTo: dropView.trailingAnchor),
+            reviewCard.topAnchor.constraint(equalTo: headerDivider.bottomAnchor),
+            reviewCard.leadingAnchor.constraint(equalTo: dropView.leadingAnchor),
+            reviewCard.trailingAnchor.constraint(equalTo: dropView.trailingAnchor),
+            reviewCard.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -6),
 
-            statusLabel.firstBaselineAnchor.constraint(equalTo: addButton.firstBaselineAnchor),
-            statusLabel.leadingAnchor.constraint(equalTo: reviewCaption.trailingAnchor, constant: 12),
-            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: addButton.leadingAnchor, constant: -12),
-
-            spinner.centerYAnchor.constraint(equalTo: addButton.centerYAnchor),
-            spinner.trailingAnchor.constraint(equalTo: addButton.leadingAnchor, constant: -8),
-
-            reviewCard.topAnchor.constraint(equalTo: addButton.bottomAnchor, constant: 12),
-            reviewCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: M),
-            reviewCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -M),
-            reviewCard.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -20),
+            footerDivider.leadingAnchor.constraint(equalTo: dropView.leadingAnchor),
+            footerDivider.trailingAnchor.constraint(equalTo: dropView.trailingAnchor),
+            footerDivider.bottomAnchor.constraint(equalTo: applyButton.topAnchor, constant: -16),
+            applyButton.trailingAnchor.constraint(equalTo: dropView.trailingAnchor),
+            applyButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -M),
+            clearButton.leadingAnchor.constraint(equalTo: dropView.leadingAnchor),
+            clearButton.centerYAnchor.constraint(equalTo: applyButton.centerYAnchor),
         ]
 
         successStateConstraints = [
             successView.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            successView.centerYAnchor.constraint(equalTo: root.centerYAnchor, constant: -20),
+            successView.centerYAnchor.constraint(equalTo: root.centerYAnchor, constant: 16),
             successView.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: M),
             successView.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -M),
         ]
@@ -260,6 +314,7 @@ final class ImportViewController: NSViewController {
 
         let importMore = makeButton(title: "Import More", target: self,
                                     action: #selector(successImportMore))
+        importMore.controlSize = .large
         importMore.keyEquivalent = "\r"
 
         let stack = NSStackView(views: [glyph, successTitle, successDetail, importMore])
@@ -330,7 +385,7 @@ final class ImportViewController: NSViewController {
         }
     }
 
-    private func appendLoadedPlans(_ plans: [ImportPlan], failures: [String]) {
+    func appendLoadedPlans(_ plans: [ImportPlan], failures: [String]) {
         var existingApps = Set(items.compactMap(\.mainAppID))
         for plan in plans {
             if let app = plan.mainAppID, !existingApps.insert(app).inserted {
@@ -348,7 +403,6 @@ final class ImportViewController: NSViewController {
         let skipped = items.count - importable
         var status = importable == 1 ? "1 game ready to import" : "\(importable) games ready to import"
         if skipped > 0 { status += "  ·  \(skipped) skipped (no app id)" }
-        setStatus(status, tint: .labelColor)
         announce(status)
 
         if !failures.isEmpty {
@@ -390,6 +444,9 @@ final class ImportViewController: NSViewController {
         if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         pickButton.isEnabled = !busy
         dropView.isEnabled = !busy
+        reviewCard.isEnabled = !busy
+        clearButton.isEnabled = !busy
+        sizeButton.isEnabled = !busy
         if busy { applyButton.isEnabled = false }
         sizeSlider.isEnabled = !busy
         if let status { setStatus(status, tint: .secondaryLabelColor); announce(status) }
@@ -397,6 +454,7 @@ final class ImportViewController: NSViewController {
 
     private func setStatus(_ text: String, tint: NSColor) {
         statusLabel.stringValue = text
+        statusLabel.toolTip = text
         statusLabel.textColor = tint
     }
 
@@ -413,14 +471,22 @@ final class ImportViewController: NSViewController {
         let review = newPane == .review
         let success = newPane == .success
 
+        dropView.setCompact(review)
+        pickButton.keyEquivalent = newPane == .empty ? "\r" : ""
+        applyButton.keyEquivalent = review ? "\r" : ""
         reviewCaption.isHidden = !review
         reviewCard.isHidden = !review
-        addButton.isHidden = !review
-        dropView.isHidden = !(newPane == .empty)
-        pickButton.isHidden = !(newPane == .empty)
+        headerDivider.isHidden = !review
+        clearButton.isHidden = !review
+        sizeButton.isHidden = !review
+        dropView.isHidden = success
+        pickButton.isHidden = success
+        statusLabel.isHidden = success
+        spinner.isHidden = success
         successView.isHidden = !success
-        footerDivider.isHidden = success
-        applyButton.isHidden = success
+        footerDivider.isHidden = !review
+        applyButton.isHidden = !review
+        if !review { sizePopover.close() }
 
         let apply = {
             NSLayoutConstraint.deactivate(self.emptyStateConstraints
@@ -449,7 +515,13 @@ final class ImportViewController: NSViewController {
     }
 
     private func refreshActionBar() {
-        applyButton.isEnabled = items.contains { $0.isImportable } && !isBusy
+        let count = items.filter { $0.isImportable }.count
+        let skipped = items.count - count
+        applyButton.isEnabled = count > 0 && !isBusy
+        applyButton.title = count == 1 ? "Import 1 Game" : "Import \(count) Games"
+        var status = count == 1 ? "1 game" : "\(count) games"
+        if skipped > 0 { status += "  ·  \(skipped) skipped" }
+        if !isBusy { setStatus(items.isEmpty ? "" : status, tint: .secondaryLabelColor) }
     }
 
     private func showSuccess(games: Int, dlc: Int) {
@@ -468,7 +540,11 @@ final class ImportViewController: NSViewController {
         announce(dlc > 0 ? "\(headline), \(dlc) DLC added" : headline)
     }
 
-    // MARK: list bottom-bar
+    // MARK: Review size
+
+    @objc private func showSizePopover() {
+        sizePopover.show(relativeTo: sizeButton.bounds, of: sizeButton, preferredEdge: .maxY)
+    }
 
     private func makeListBar() -> NSView {
         sizeSlider = ResettableSlider()
@@ -512,7 +588,7 @@ final class ImportViewController: NSViewController {
         NotificationCenter.default.post(name: AppCardListView.rowHeightChanged, object: nil)
     }
 
-    override func cancelOperation(_ sender: Any?) {
+    @objc private func clearReview() {
         guard !isBusy, !items.isEmpty else { return }
         batchGeneration += 1
         for item in items { ZipImporter.cleanup(item.extractDir) }
@@ -580,7 +656,7 @@ final class ImportViewController: NSViewController {
     // MARK: remove
 
     private func removeRow(_ row: Int) {
-        guard row >= 0, row < items.count else { return }
+        guard !isBusy, row >= 0, row < items.count else { return }
         let removed = items[row]
         items.remove(at: row)
 
