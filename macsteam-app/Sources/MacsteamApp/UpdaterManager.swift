@@ -7,6 +7,10 @@ import Sparkle
 final class UpdaterManager: NSObject, ObservableObject {
     static let shared = UpdaterManager()
 
+    var currentVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development"
+    }
+
     private let controller: SPUStandardUpdaterController
 
     @Published var canCheckForUpdates = false
