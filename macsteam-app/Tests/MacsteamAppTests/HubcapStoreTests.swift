@@ -239,6 +239,37 @@ final class StorePosterTests: XCTestCase {
     }
 
     @MainActor
+    func testPosterCursorMotionAndReuse() throws {
+        _ = NSApplication.shared
+        let button = PosterActionButton(frame: NSRect(x: 0, y: 0, width: 136, height: 204))
+        let symbol = try XCTUnwrap(button.layer?.sublayers?.last)
+        for added in [false, true] {
+            button.configure(.init(id: nil, name: "Game", detail: "", actionTitle: added ? "Added" : "Add",
+                                   enabled: !added, complete: added, action: {}))
+            XCTAssertEqual(button.posterCursor, NSCursor.pointingHand)
+            XCTAssertEqual(symbol.opacity, 0)
+            button.setHovered(true)
+            XCTAssertEqual(symbol.opacity, 1)
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                XCTAssertTrue(symbol.animation(forKey: "posterScale") is CASpringAnimation)
+            }
+            button.highlight(true)
+            XCTAssertEqual(symbol.transform.m11, added ? 1 : 0.89, accuracy: 0.001)
+            button.highlight(false)
+            XCTAssertEqual(symbol.transform.m11, 1, accuracy: 0.001)
+            button.setHovered(false)
+            XCTAssertEqual(symbol.opacity, 0)
+            button.resetForReuse()
+            XCTAssertNil(button.posterCursor)
+            XCTAssertNil(symbol.animation(forKey: "posterScale"))
+            XCTAssertNil(symbol.animation(forKey: "posterFade"))
+        }
+        button.configure(.init(id: nil, name: "Game", detail: "", actionTitle: "Unavailable",
+                               enabled: false, complete: false, action: {}))
+        XCTAssertNil(button.posterCursor)
+    }
+
+    @MainActor
     func testPosterActionAndCompletedState() async throws {
         _ = NSApplication.shared
         var clicks = 0

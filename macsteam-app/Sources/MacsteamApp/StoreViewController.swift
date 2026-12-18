@@ -280,7 +280,8 @@ final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollect
     }
 }
 
-private final class PosterActionButton: NSButton {
+final class PosterActionButton: NSButton {
+    var posterCursor: NSCursor? { complete || isEnabled ? .pointingHand : nil }
     private var pointerInside = false
     private var complete = false
     private var adding = false
@@ -306,6 +307,7 @@ private final class PosterActionButton: NSButton {
         symbol.shadowOpacity = 0.55
         symbol.shadowOffset = .zero
         layer?.addSublayer(symbol)
+        resetForReuse()
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -356,27 +358,87 @@ private final class PosterActionButton: NSButton {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         tint.frame = bounds
-        symbol.frame = NSRect(x: bounds.midX - 26, y: bounds.midY - 26, width: 52, height: 52)
+        symbol.bounds = NSRect(x: 0, y: 0, width: 52, height: 52)
+        symbol.position = CGPoint(x: bounds.midX, y: bounds.midY)
         CATransaction.commit()
     }
 
     override func resetCursorRects() {
-        if isEnabled { addCursorRect(visibleRect, cursor: .pointingHand) }
+        super.resetCursorRects()
+        if let posterCursor { addCursorRect(visibleRect, cursor: posterCursor) }
+    }
+
+    override func highlight(_ flag: Bool) {
+        super.highlight(flag)
+        guard isEnabled, pointerInside else { return }
+        animateScale(to: flag ? 0.89 : 1, spring: !flag)
+    }
+
+    private func animateScale(to target: CGFloat, spring: Bool) {
+        let key = "transform.scale"
+        let from = (symbol.presentation() ?? symbol).value(forKeyPath: key)
+        symbol.removeAnimation(forKey: "posterScale")
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        symbol.setValue(target, forKeyPath: key)
+        CATransaction.commit()
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let animation: CABasicAnimation
+        if spring {
+            let bounce = CASpringAnimation(keyPath: key)
+            bounce.mass = 1
+            bounce.stiffness = 440
+            bounce.damping = 28
+            bounce.duration = bounce.settlingDuration
+            animation = bounce
+        } else {
+            animation = CABasicAnimation(keyPath: key)
+            animation.duration = 0.11
+            animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        }
+        animation.fromValue = from
+        animation.toValue = target
+        symbol.add(animation, forKey: "posterScale")
     }
 
     func setHovered(_ requested: Bool) {
         pointerInside = requested
-        let hovering = requested && (complete || isEnabled)
-        if !hovering {
-            tint.removeAllAnimations()
-            symbol.removeAllAnimations()
-        }
+        let visible = adding || (requested && (complete || isEnabled))
+        let opacity: Float = visible ? 1 : 0
+        guard symbol.opacity != opacity else { return }
+        let motion = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         CATransaction.begin()
-        CATransaction.setDisableActions(!hovering || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-        CATransaction.setAnimationDuration(0.16)
-        let opacity: Float = hovering || adding ? 1 : 0
-        tint.opacity = opacity
-        symbol.opacity = opacity
+        CATransaction.setDisableActions(true)
+        for part in [tint, symbol] {
+            let start = part.presentation()?.opacity ?? part.opacity
+            part.removeAnimation(forKey: "posterFade")
+            part.opacity = opacity
+            if motion {
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = start
+                fade.toValue = opacity
+                fade.duration = visible ? 0.16 : 0.11
+                fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                part.add(fade, forKey: "posterFade")
+            }
+        }
+        animateScale(to: visible ? 1 : 0.76, spring: visible)
+        CATransaction.commit()
+    }
+
+    func resetForReuse() {
+        pointerInside = false
+        adding = false
+        complete = false
+        isEnabled = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        symbol.removeAllAnimations()
+        tint.removeAllAnimations()
+        symbol.sublayers = nil
+        symbol.opacity = 0
+        tint.opacity = 0
+        symbol.setValue(0.76, forKeyPath: "transform.scale")
         CATransaction.commit()
     }
 }
@@ -459,7 +521,7 @@ private final class StorePoster: NSCollectionViewItem, HoverPoster {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        setHovered(false)
+        overlay.resetForReuse()
         stopLoading()
         invoke = nil
     }
