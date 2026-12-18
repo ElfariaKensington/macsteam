@@ -3,7 +3,7 @@ import Foundation
 
 enum MacCrab {
 
-    static let supportedVersion = "1788652215"
+    static let supportedVersion = PinnedManifest.version
 
     /// Builds macSteam has signatures for. `supportedVersion` is the one the downgrade pins to.
     static let compatibleVersions: Set<String> = [supportedVersion, "1794424036"]
@@ -29,10 +29,11 @@ enum MacCrab {
 
     static func detectedVersion() -> String? {
         let fm = FileManager.default
+        // Steam prefers the signed variants over the plain manifest, so they say what is really installed.
         let names = [
-            "steam_client_osx.manifest",
             "steam_client_signed-2_osx.manifest",
             "steam_client_signed_osx.manifest",
+            "steam_client_osx.manifest",
         ]
         for name in names {
             let url = Paths.packageDir.appendingPathComponent(name)
@@ -99,6 +100,9 @@ enum MacCrab {
         ]
         // Exit code unreliable (-exitsteam gives 254); manifest version is the real signal.
         let result = runOuter(args)
+        // The updater relaunches the client when it finishes; a running client then
+        // updates itself to the newest build. Never leave it running.
+        killSteam()
 
         progress?("Verifying build")
         guard let version = detectedVersion() else {
@@ -112,6 +116,7 @@ enum MacCrab {
                                 + "supported \(supportedVersion).")
         }
 
+        killSteam()
         progress?("Done")
     }
 

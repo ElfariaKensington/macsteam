@@ -13,7 +13,7 @@ if [ ! -f "$ICON_SRC" ]; then
     swift make_icon.swift
 fi
 
-swift build -c release
+swift build -c release -Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "$(xcrun --sdk macosx --show-sdk-version)"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
@@ -21,8 +21,18 @@ mkdir -p "$APP/Contents/Resources"
 mkdir -p "$APP/Contents/Frameworks"
 
 cp ".build/release/$BIN_NAME" "$APP/Contents/MacOS/$BIN_NAME"
+cp ".build/release/AchievementUploader" "$APP/Contents/MacOS/AchievementUploader"
 install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/$BIN_NAME"
 cp "$ICON_SRC" "$APP/Contents/Resources/AppIcon.icns"
+cp -R ".build/release/MacsteamApp_MacsteamApp.bundle" "$APP/Contents/Resources/"
+
+RES_BUNDLE=".build/release/${BIN_NAME}_${BIN_NAME}.bundle"
+if [ -d "$RES_BUNDLE" ]; then
+    rm -rf "$APP/Contents/Resources/$(basename "$RES_BUNDLE")"
+    cp -R "$RES_BUNDLE" "$APP/Contents/Resources/"
+else
+    echo "warning: $RES_BUNDLE missing -- store button script not bundled" >&2
+fi
 
 # Built by the top-level Makefile (make rebuild).
 DYLIB_SRC="../out/macsteam.dylib"
@@ -52,15 +62,39 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key>      <string>$BIN_NAME</string>
     <key>CFBundleIconFile</key>        <string>AppIcon</string>
     <key>CFBundlePackageType</key>     <string>APPL</string>
-    <key>CFBundleShortVersionString</key> <string>0.8.3</string>
-    <key>CFBundleVersion</key>         <string>14</string>
+    <key>CFBundleShortVersionString</key> <string>0.8.3.4</string>
+    <key>CFBundleVersion</key>         <string>16</string>
     <key>LSMinimumSystemVersion</key>  <string>13.0</string>
     <key>LSApplicationCategoryType</key> <string>public.app-category.utilities</string>
+    <key>NSRemovableVolumesUsageDescription</key> <string>macSteam installs and removes game fixes in game folders on external drives.</string>
+    <key>NSNetworkVolumesUsageDescription</key> <string>macSteam installs and removes game fixes in game folders on network drives.</string>
+    <key>NSDesktopFolderUsageDescription</key> <string>macSteam installs and removes game fixes in game folders you keep on the Desktop.</string>
+    <key>NSDocumentsFolderUsageDescription</key> <string>macSteam installs and removes game fixes in game folders you keep in Documents.</string>
+    <key>NSDownloadsFolderUsageDescription</key> <string>macSteam installs and removes game fixes in game folders you keep in Downloads.</string>
     <key>NSHumanReadableCopyright</key> <string>© 2026 Selectively11</string>
     <key>NSHighResolutionCapable</key> <true/>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key> <true/>
+        <key>NSExceptionDomains</key>
+        <dict>
+            <!-- LuaTools' public source checker is HTTP-only. -->
+            <key>167.235.229.108</key>
+            <dict>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key> <true/>
+            </dict>
+        </dict>
+    </dict>
     <key>NSPrincipalClass</key>        <string>NSApplication</string>
     <key>SUFeedURL</key>               <string>https://raw.githubusercontent.com/crghofficial/macsteam/main/appcast.xml</string>
     <key>SUPublicEDKey</key>           <string>rDOXzJ+vt12aWeu9hATgvz6q46MlRcgR4gbTfj5YuWQ=</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>    <string>com.macsteam.achievements</string>
+            <key>CFBundleURLSchemes</key> <array><string>macsteam</string></array>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST
