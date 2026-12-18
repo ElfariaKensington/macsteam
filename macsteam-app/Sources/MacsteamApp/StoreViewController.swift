@@ -171,10 +171,16 @@ final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollect
         collection.register(StorePoster.self, forItemWithIdentifier: posterReuseID)
         collection.dataSource = self
         collection.delegate = self
+        collection.onPreviewChanged = { [weak self] index in
+            guard let self, self.hasArtwork, index < self.count(), self.entry(index)?.id != nil else { return }
+            self.featuredIndex = index
+            self.updateHeader()
+        }
         documentView = collection
         collection.addSubview(header)
         header.onAll = { [weak self] in
             guard let self else { return }
+            self.collection.clearHover()
             self.all.toggle()
             self.updateHeader()
             self.contentView.scroll(to: .zero)
@@ -212,6 +218,7 @@ final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollect
     }
 
     func beginSearch(_ query: String) {
+        collection.clearHover()
         searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         featuredIndex = 0
         contentView.scroll(to: .zero)
