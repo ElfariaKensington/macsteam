@@ -19,10 +19,10 @@ enum Colors {
     static var cardFill: NSColor {
         NSColor(name: "cardFill") { appearance in
             let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            return dark ? NSColor(white: 1, alpha: 0.06) : .controlBackgroundColor
+            return dark ? NSColor(white: 1, alpha: 0.055) : NSColor(white: 0, alpha: 0.027)
         }
     }
-    static var hairline: NSColor { .separatorColor.withAlphaComponent(Metrics.hairlineAlpha) }
+    static var hairline: NSColor { .labelColor.withAlphaComponent(0.105) }
     static var secondaryText: NSColor { .secondaryLabelColor }
     static var quiet: NSColor { .tertiaryLabelColor }
 }
@@ -38,8 +38,9 @@ enum Metrics {
 extension NSView {
     func applyCardSurface() {
         wantsLayer = true
-        layer?.cornerRadius = Metrics.cornerRadius
-        layer?.borderWidth = 1
+        layer?.cornerRadius = 14
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 0.5
         applyCardSurfaceColors()
     }
 
@@ -63,14 +64,15 @@ final class SettingRow: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
-        titleLabel.font = Typography.body
+        titleLabel.font = .systemFont(ofSize: 13.5)
         titleLabel.textColor = .labelColor
         titleLabel.stringValue = title
-        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.lineBreakMode = .byWordWrapping
+        titleLabel.maximumNumberOfLines = 0
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        subtitleLabel.font = Typography.caption
+        subtitleLabel.font = .systemFont(ofSize: 12)
         subtitleLabel.textColor = .secondaryLabelColor
         subtitleLabel.stringValue = subtitle ?? ""
         subtitleLabel.lineBreakMode = .byWordWrapping
@@ -78,6 +80,10 @@ final class SettingRow: NSView {
         subtitleLabel.isHidden = (subtitle == nil)
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        for field in [titleLabel, subtitleLabel] {
+            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            field.setContentCompressionResistancePriority(.required, for: .vertical)
+        }
         control.translatesAutoresizingMaskIntoConstraints = false
         control.setContentHuggingPriority(.required, for: .horizontal)
         control.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -109,8 +115,8 @@ final class SettingRow: NSView {
 }
 
 final class SettingsCard: NSView {
-    static let hInset: CGFloat = 14
-    static let vInset: CGFloat = 10
+    static let hInset: CGFloat = 18
+    static let vInset: CGFloat = 14
 
     init(rows: [SettingRow]) {
         super.init(frame: .zero)
@@ -130,9 +136,10 @@ final class SettingsCard: NSView {
                 sep.translatesAutoresizingMaskIntoConstraints = false
                 addSubview(sep)
                 NSLayoutConstraint.activate([
+                    sep.heightAnchor.constraint(equalToConstant: 1),
                     sep.topAnchor.constraint(equalTo: previous.bottomAnchor),
                     sep.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.hInset),
-                    sep.trailingAnchor.constraint(equalTo: trailingAnchor),
+                    sep.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.hInset),
                     row.topAnchor.constraint(equalTo: sep.bottomAnchor),
                 ])
             } else {
@@ -156,8 +163,8 @@ final class SettingsCard: NSView {
 @MainActor
 func settingsGroupLabel(_ text: String) -> NSTextField {
     let l = NSTextField(labelWithString: text)
-    l.font = Typography.sectionHeader
-    l.textColor = Colors.secondaryText
+    l.font = .systemFont(ofSize: 14, weight: .semibold)
+    l.textColor = .labelColor
     l.translatesAutoresizingMaskIntoConstraints = false
     return l
 }
@@ -250,11 +257,20 @@ func makeScrollView(horizontalScroller: Bool = false) -> NSScrollView {
     return scroll
 }
 
+extension NSButton {
+    func applyCapsuleStyle() {
+        bezelStyle = .rounded
+        if #available(macOS 26, *) {
+            borderShape = .capsule
+        }
+    }
+}
+
 @MainActor
 func makeButton(title: String, target: Any?, action: Selector) -> NSButton {
     let b = NSButton(title: title, target: target, action: action)
     b.translatesAutoresizingMaskIntoConstraints = false
-    b.bezelStyle = .rounded
+    b.applyCapsuleStyle()
     b.controlSize = .regular
     return b
 }

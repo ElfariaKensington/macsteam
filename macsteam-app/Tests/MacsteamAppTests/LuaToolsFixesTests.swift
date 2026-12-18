@@ -4,8 +4,6 @@ import XCTest
 final class LuaToolsFixesTests: XCTestCase {
     @MainActor
     func testFixDetailSheetFittingWidthIsBounded() {
-        let game = LuaToolsFixGame(appID: "470220", name: "UNO", headerImage: nil,
-                                   fixCount: 1, tags: [])
         let fix = LuaToolsFix(id: "x", title: "x", description: "description",
                               tags: [], hasManifest: true, hasFix: true,
                               manifestFilename: nil, fixFilename: nil,
@@ -18,12 +16,14 @@ final class LuaToolsFixesTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ConfigStore(configFile: root.appendingPathComponent("config.yaml"),
                                 backupDir: root.appendingPathComponent("backups"))
-        let vc = LuaToolsFixDetailViewController(game: game, detail: detail,
+        let vc = LuaToolsFixDetailViewController(detail: detail,
                                                   installDir: nil, store: store,
                                                   onConfigChanged: {})
         _ = vc.view
         vc.view.layoutSubtreeIfNeeded()
         XCTAssertLessThanOrEqual(vc.view.fittingSize.width, 900)
+        XCTAssertLessThan(vc.preferredContentSize.height, 425)
+        XCTAssertGreaterThan(vc.preferredContentSize.height, 260)
     }
 
     func testListingsDecode() throws {

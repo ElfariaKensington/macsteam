@@ -13,12 +13,21 @@ final class GamesViewController: NSViewController {
     private var statusLabel: NSTextField!
     private var spinner: NSProgressIndicator!
     private var usageLabel: NSTextField!
-    private var searchField: NSSearchField!
-    private var tableView: NSTableView!
-    private var tableScroll: NSScrollView!
-    private var emptyLabel: NSTextField!
+    let search = NSSearchToolbarItem(itemIdentifier: .init("store.Games.search"))
+    private var searchField: NSSearchField { search.searchField }
+    private(set) var posters: StorePosterGrid!
+    private var emptyState: CatalogEmptyState!
 
-    private var games: [LuaToolsSteamGame] = []
+    // The search provider has no browse endpoint. Keep the first shelf editorial
+    // and use the same poster loader and availability checks as search results.
+    static let featured = [
+        (1145360, "Hades"), (367520, "Hollow Knight"), (504230, "Celeste"),
+        (413150, "Stardew Valley"), (683320, "GRIS"), (383870, "Firewatch"),
+        (632470, "Disco Elysium"), (2379780, "Balatro"), (1868140, "DAVE THE DIVER"),
+        (588650, "Dead Cells"), (972660, "Spiritfarer"), (275850, "No Man’s Sky"),
+        (553420, "TUNIC"), (1332010, "Stray"), (264710, "Subnautica")
+    ].map { LuaToolsSteamGame(id: $0.0, name: $0.1, image: nil) }
+    private var games: [LuaToolsSteamGame] = GamesViewController.featured
     private var isLoading = false
     private var isInstalling = false
     private var installingAppID: Int?
@@ -48,7 +57,7 @@ final class GamesViewController: NSViewController {
 
     override func loadView() {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 690, height: 520))
-        let m = Metrics.paneMargin
+
 
         statusIcon = NSImageView()
         statusIcon.symbolConfiguration = .init(pointSize: 14, weight: .regular)
@@ -58,7 +67,8 @@ final class GamesViewController: NSViewController {
         statusIcon.contentTintColor = StatusTone.neutral.color
 
         statusLabel = NSTextField(labelWithString: "Search Steam to add a game")
-        statusLabel.font = Typography.body
+        statusLabel.font = .systemFont(ofSize: 12)
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.textColor = Colors.secondaryText
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.maximumNumberOfLines = 1
@@ -87,66 +97,28 @@ final class GamesViewController: NSViewController {
         statusRow.translatesAutoresizingMaskIntoConstraints = false
         statusIcon.widthAnchor.constraint(equalToConstant: 18).isActive = true
 
-        searchField = NSSearchField()
+        search.preferredWidthForSearchField = 210
         searchField.placeholderString = "Search Steam by game name or App ID"
         searchField.delegate = self
         searchField.sendsSearchStringImmediately = true
         searchField.sendsWholeSearchString = false
-        searchField.translatesAutoresizingMaskIntoConstraints = false
         searchField.setAccessibilityLabel("Search Steam games")
 
-        tableView = NSTableView()
-        tableView.headerView = nil
-        tableView.rowHeight = 64
-        tableView.style = .inset
-        tableView.backgroundColor = .clear
-        tableView.selectionHighlightStyle = .none
-        tableView.dataSource = self
-        tableView.delegate = self
-        let column = NSTableColumn(identifier: .init("games"))
-        column.resizingMask = .autoresizingMask
-        tableView.addTableColumn(column)
-        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        posters = StorePosterGrid(count: { [weak self] in self?.games.count ?? 0 }) { [weak self] index in
+            guard let self, self.games.indices.contains(index) else { return nil }
+            let game = self.games[index]
+            let configured = self.store.config.apps.contains(game.id)
+            let busy = self.installingAppID == game.id
+            return .init(id: game.id, name: game.name, detail: "App ID \(game.id)",
+                         actionTitle: configured ? "Added" : (busy ? "Adding…" : "Add"),
+                         enabled: !configured && !self.isInstalling && (self.usageRemaining ?? 1) > 0,
+                         complete: configured, adding: busy, action: { [weak self] in self?.add(game) })
+        }
 
-        tableScroll = makeScrollView()
-        tableScroll.documentView = tableView
-        tableScroll.translatesAutoresizingMaskIntoConstraints = false
-
-        emptyLabel = NSTextField(labelWithString:
-            "Search Steam for a game, or enter its App ID.")
-        emptyLabel.font = Typography.body
-        emptyLabel.textColor = Colors.secondaryText
-        emptyLabel.alignment = .center
-        emptyLabel.maximumNumberOfLines = 0
-        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        root.addSubview(statusRow)
-        root.addSubview(searchField)
-        root.addSubview(tableScroll)
-        root.addSubview(emptyLabel)
-
-        NSLayoutConstraint.activate([
-            statusRow.topAnchor.constraint(equalTo: root.topAnchor, constant: m),
-            statusRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: m),
-            statusRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -m),
-
-            searchField.topAnchor.constraint(equalTo: statusRow.bottomAnchor, constant: 14),
-            searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: m),
-            searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -m),
-
-            tableScroll.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
-            tableScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: m),
-            tableScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -m),
-            tableScroll.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -m),
-
-            emptyLabel.centerXAnchor.constraint(equalTo: tableScroll.centerXAnchor),
-            emptyLabel.centerYAnchor.constraint(equalTo: tableScroll.centerYAnchor),
-            emptyLabel.leadingAnchor.constraint(greaterThanOrEqualTo: tableScroll.leadingAnchor,
-                                                constant: 24),
-            emptyLabel.trailingAnchor.constraint(lessThanOrEqualTo: tableScroll.trailingAnchor,
-                                                 constant: -24),
-        ])
-
+        emptyState = CatalogEmptyState(symbol: "gamecontroller", prompt: "Search Steam",
+                                       hint: "Enter a game name or App ID to see results.")
+        posters.mount(in: root, empty: emptyState, footer: statusRow)
+        emptyState.isHidden = true
         view = root
         updateStatus()
     }
@@ -154,30 +126,35 @@ final class GamesViewController: NSViewController {
     override func viewDidAppear() {
         super.viewDidAppear()
         store.load()
-        if games.isEmpty {
-            showEmpty("Search Steam for a game, or enter its App ID.")
-        }
+        if searchField.stringValue.isEmpty { showFeatured() }
         refreshUsage()
     }
 
     func reloadFromStore() {
         guard isViewLoaded else { return }
         store.load()
-        tableView.reloadData()
+        posters.refreshActions()
     }
 
     // MARK: - Search
 
+    private func showFeatured() {
+        games = Self.featured
+        posters.isHidden = false
+        emptyState.isHidden = true
+        posters.reloadData()
+        posters.contentView.scroll(to: .zero)
+        setBusy(false)
+    }
+
     private func scheduleSearch(_ query: String) {
+        posters.beginSearch(query)
         searchTask?.cancel()
         searchGeneration += 1
         let generation = searchGeneration
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            games = []
-            tableView.reloadData()
-            showEmpty("Search Steam for a game, or enter its App ID.")
-            updateStatus()
+            showFeatured()
             return
         }
         setBusy(true)
@@ -190,19 +167,21 @@ final class GamesViewController: NSViewController {
                 let results = try await client.search(trimmed)
                 guard !Task.isCancelled, generation == self.searchGeneration else { return }
                 self.games = results
+                self.posters.contentView.scroll(to: .zero)
                 self.setBusy(false)
-                self.tableView.reloadData()
+                self.posters.reloadData()
                 if results.isEmpty {
                     self.showEmpty("No Steam games matched that search.")
                 } else {
-                    self.emptyLabel.isHidden = true
+                    self.posters.isHidden = false
+                    self.emptyState.isHidden = true
                 }
                 self.updateStatus()
             } catch {
                 guard !Task.isCancelled, generation == self.searchGeneration else { return }
                 self.setBusy(false)
                 self.games = []
-                self.tableView.reloadData()
+                self.posters.reloadData()
                 self.showEmpty(error.localizedDescription)
                 self.updateStatus(error: error.localizedDescription)
             }
@@ -216,8 +195,7 @@ final class GamesViewController: NSViewController {
         if store.config.apps.contains(game.id) { return }
         isInstalling = true
         installingAppID = game.id
-        tableView.reloadData()
-        spinner.startAnimation(nil)
+        posters.refreshActions()
         let provider = LuaProvider.current
         setStatus("Checking \(provider.title) sources for \(game.name)…", tone: .neutral)
 
@@ -226,8 +204,7 @@ final class GamesViewController: NSViewController {
             defer {
                 self.isInstalling = false
                 self.installingAppID = nil
-                self.spinner.stopAnimation(nil)
-                self.tableView.reloadData()
+                self.posters.refreshActions()
                 self.refreshUsage()
             }
             if provider == .hubcap {
@@ -236,7 +213,7 @@ final class GamesViewController: NSViewController {
             }
             do {
                 let sources = try await client.sources(appID: game.id)
-                guard let source = self.chooseSource(sources, for: game) else { return }
+                guard let source = sources.first else { throw LuaToolsGamesError.noSources }
 
                 if !(await LuaToolsAuth.shared.isSignedIn()) {
                     self.setStatus("Complete Discord sign-in in your browser…", tone: .neutral)
@@ -248,24 +225,13 @@ final class GamesViewController: NSViewController {
                 let data = try await client.downloadManifest(
                     appID: game.id, source: source, gameName: game.name)
                 self.setStatus("Installing Lua + manifests for \(game.name)…", tone: .neutral)
-                let result = try LuaToolsManifestInstaller.installManifest(
+                _ = try LuaToolsManifestInstaller.installManifest(
                     data: data, appID: game.id, store: self.store)
                 self.onConfigChanged()
                 try? await SteamLibraryActivation.refresh(appID: game.id)
-                self.setStatus("Added \(result.title)", tone: .ok)
-                self.tableView.reloadData()
-                let manifestText = result.manifestCount == 0
-                    ? "The Lua was installed. This source did not include separate depot manifests."
-                    : "The Lua and \(result.manifestCount) depot manifest"
-                        + (result.manifestCount == 1 ? "" : "s") + " were installed."
-                presentAlert(
-                    "Added \(result.title)",
-                    manifestText + " Open the game's Steam store page and click Install with Steam.",
-                    style: .informational)
+                self.updateStatusAfterAdd()
             } catch {
                 self.setStatus(error.localizedDescription, tone: .bad)
-                presentAlert("Couldn’t add \(game.name)", error.localizedDescription,
-                             style: .warning)
             }
         }
     }
@@ -275,37 +241,15 @@ final class GamesViewController: NSViewController {
             setStatus("Downloading Lua + manifests for \(game.name) from Hubcap…", tone: .neutral)
             try await hubcapInstaller.install(appID: game.id)
             onConfigChanged()
-            let title = game.name
-            setStatus("Added \(title)", tone: .ok)
-            tableView.reloadData()
-            presentAlert("Added \(title)",
-                         "Open the game's Steam store page and click Install with Steam.",
-                         style: .informational)
+            updateStatusAfterAdd()
         } catch {
             setStatus(error.localizedDescription, tone: .bad)
-            presentAlert("Couldn’t add \(game.name)", error.localizedDescription,
-                         style: .warning)
         }
     }
 
-    private func chooseSource(_ sources: [String], for game: LuaToolsSteamGame) -> String? {
-        guard let first = sources.first else { return nil }
-        guard sources.count > 1 else { return first }
-        let alert = NSAlert()
-        alert.messageText = "Choose a LuaTools source"
-        alert.informativeText = "Both sources have manifests for \(game.name)."
-        alert.alertStyle = .informational
-        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 26),
-                                  pullsDown: false)
-        popup.addItems(withTitles: sources)
-        alert.accessoryView = popup
-        alert.addButton(withTitle: "Download")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-        return popup.titleOfSelectedItem ?? first
+    private func updateStatusAfterAdd() {
+        setStatus(searchField.stringValue.isEmpty ? "Featured games" : "\(games.count) results", tone: .neutral)
     }
-
-    // MARK: - Auth
 
     // MARK: - UI state
 
@@ -321,7 +265,9 @@ final class GamesViewController: NSViewController {
             return
         }
         if isLoading || isInstalling { return }
-        if games.isEmpty {
+        if searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            setStatus("Featured games", tone: .neutral)
+        } else if games.isEmpty {
             setStatus("Search Steam to add a game", tone: .neutral)
         } else {
             setStatus("\(games.count) game\(games.count == 1 ? "" : "s") found", tone: .ok)
@@ -333,6 +279,7 @@ final class GamesViewController: NSViewController {
                                    accessibilityDescription: nil)
         statusIcon.contentTintColor = tone.color
         statusLabel.stringValue = text
+        statusLabel.toolTip = text
     }
 
     private func refreshUsage() {
@@ -341,7 +288,7 @@ final class GamesViewController: NSViewController {
             usageRemaining = nil
             usageLabel.stringValue = "Source: Hubcap"
             usageLabel.textColor = Colors.secondaryText
-            tableView.reloadData()
+            posters.refreshActions()
             return
         }
         usageTask = Task { [weak self] in
@@ -350,7 +297,7 @@ final class GamesViewController: NSViewController {
                 self.usageRemaining = nil
                 self.usageLabel.stringValue = "LuaTools: sign in to see limit"
                 self.usageLabel.textColor = Colors.secondaryText
-                self.tableView.reloadData()
+                self.posters.refreshActions()
                 return
             }
             self.usageLabel.stringValue = "LuaTools: checking limit…"
@@ -359,7 +306,7 @@ final class GamesViewController: NSViewController {
                 if !Task.isCancelled {
                     self.usageRemaining = nil
                     self.usageLabel.stringValue = "LuaTools: limit unavailable"
-                    self.tableView.reloadData()
+                    self.posters.refreshActions()
                 }
                 return
             }
@@ -373,13 +320,22 @@ final class GamesViewController: NSViewController {
                 self.usageLabel.stringValue = "LuaTools: daily limit reached"
                 self.usageLabel.textColor = .systemOrange
             }
-            self.tableView.reloadData()
+            self.posters.refreshActions()
         }
     }
 
     private func showEmpty(_ text: String) {
-        emptyLabel.stringValue = text
-        emptyLabel.isHidden = false
+        if searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            emptyState.configure(symbol: "gamecontroller", prompt: "Search Steam",
+                                 hint: "Enter a game name or App ID to see results.")
+        } else if isLoading {
+            emptyState.configure(symbol: "magnifyingglass", prompt: "Searching Steam…", hint: "")
+        } else {
+            emptyState.configure(symbol: "magnifyingglass", prompt: "No results", hint: text)
+        }
+        games.removeAll()
+        posters.reloadData()
+        emptyState.isHidden = false
     }
 }
 
@@ -388,124 +344,5 @@ final class GamesViewController: NSViewController {
 extension GamesViewController: NSSearchFieldDelegate {
     func controlTextDidChange(_ obj: Notification) {
         scheduleSearch(searchField.stringValue)
-    }
-}
-
-// MARK: - Table
-
-extension GamesViewController: NSTableViewDataSource, NSTableViewDelegate {
-    func numberOfRows(in tableView: NSTableView) -> Int { games.count }
-
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?,
-                   row: Int) -> NSView? {
-        guard row < games.count else { return nil }
-        let game = games[row]
-        let id = NSUserInterfaceItemIdentifier("luatools-game")
-        let cell = (tableView.makeView(withIdentifier: id, owner: self) as? GamesGameCell)
-            ?? GamesGameCell(identifier: id)
-        let configured = store.config.apps.contains(game.id)
-        cell.configure(game: game, configured: configured,
-                       busy: installingAppID == game.id,
-                       enabled: !isInstalling && (usageRemaining ?? 1) > 0) { [weak self] in
-            self?.add(game)
-        }
-        return cell
-    }
-
-    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
-}
-
-// MARK: - Game row
-
-@MainActor
-final class GamesGameCell: NSTableCellView {
-    private let art = NSImageView()
-    private let nameLabel = NSTextField(labelWithString: "")
-    private let idLabel = NSTextField(labelWithString: "")
-    private let addButton = NSButton()
-    private var onAdd: (() -> Void)?
-    private var artTask: Task<Void, Never>?
-    private var artKey: String?
-
-    init(identifier: NSUserInterfaceItemIdentifier) {
-        super.init(frame: .zero)
-        self.identifier = identifier
-
-        art.translatesAutoresizingMaskIntoConstraints = false
-        art.imageScaling = .scaleProportionallyUpOrDown
-        art.wantsLayer = true
-        art.layer?.cornerRadius = 4
-        art.layer?.masksToBounds = true
-        art.setAccessibilityElement(false)
-
-        nameLabel.font = Typography.body
-        nameLabel.lineBreakMode = .byTruncatingTail
-        nameLabel.maximumNumberOfLines = 1
-        nameLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        idLabel.font = Typography.caption
-        idLabel.textColor = Colors.secondaryText
-        idLabel.lineBreakMode = .byTruncatingTail
-        idLabel.maximumNumberOfLines = 1
-        idLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        addButton.bezelStyle = .rounded
-        addButton.controlSize = .small
-        addButton.target = self
-        addButton.action = #selector(addPressed)
-        addButton.translatesAutoresizingMaskIntoConstraints = false
-        addButton.setContentHuggingPriority(.required, for: .horizontal)
-        addButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        addSubview(art)
-        addSubview(nameLabel)
-        addSubview(idLabel)
-        addSubview(addButton)
-
-        NSLayoutConstraint.activate([
-            art.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            art.centerYAnchor.constraint(equalTo: centerYAnchor),
-            art.widthAnchor.constraint(equalToConstant: 96),
-            art.heightAnchor.constraint(equalToConstant: 36),
-
-            nameLabel.leadingAnchor.constraint(equalTo: art.trailingAnchor, constant: 12),
-            nameLabel.trailingAnchor.constraint(equalTo: addButton.leadingAnchor, constant: -12),
-            nameLabel.bottomAnchor.constraint(equalTo: centerYAnchor, constant: -1),
-
-            idLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            idLabel.trailingAnchor.constraint(lessThanOrEqualTo: addButton.leadingAnchor,
-                                              constant: -12),
-            idLabel.topAnchor.constraint(equalTo: centerYAnchor, constant: 2),
-
-            addButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            addButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            addButton.widthAnchor.constraint(equalToConstant: 78),
-        ])
-    }
-    required init?(coder: NSCoder) { fatalError() }
-
-    func configure(game: LuaToolsSteamGame, configured: Bool, busy: Bool,
-                   enabled: Bool, onAdd: @escaping () -> Void) {
-        nameLabel.stringValue = game.name
-        idLabel.stringValue = "App \(game.id)"
-        addButton.title = configured ? "Added" : (busy ? "Adding…" : "Add")
-        addButton.isEnabled = !configured && !busy && enabled
-        self.onAdd = onAdd
-
-        guard let image = game.image, image != artKey else { return }
-        artKey = image
-        artTask?.cancel()
-        art.image = nil
-        artTask = Task { [weak self] in
-            let data = await SteamStoreClient.shared.imageData(for: image)
-            guard !Task.isCancelled, let self, let data else { return }
-            let decoded = StoreArtLoader.decode(data, targetWidth: 192)
-            guard self.artKey == image else { return }
-            self.art.image = decoded
-        }
-    }
-
-    @objc private func addPressed() {
-        onAdd?()
     }
 }

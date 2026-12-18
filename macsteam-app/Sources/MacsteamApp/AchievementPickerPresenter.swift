@@ -5,34 +5,31 @@ import CoreFoundation
 
 @MainActor
 enum AchievementPickerPresenter {
-    static func present(appID: Int, store: ConfigStore, displayName: String) {
-        Task { @MainActor in
+    static func present(in editor: GameEditor, store: ConfigStore) {
+        let appID = editor.id
+        editor.showStatus("Loading achievements…", busy: true)
+        editor.loading = Task { @MainActor [weak editor] in
             var definitions: [AchievementDefinition]
             do {
                 definitions = try AchievementCatalog.load(appID: appID)
             } catch {
+                guard !Task.isCancelled else { return }
                 let fetcher = AchievementSchemaFetcher()
                 if await fetcher.storeHasAchievements(appID: appID) == false {
-                    let alert = NSAlert()
-                    alert.messageText = "Achievements — \(displayName)"
-                    alert.informativeText = "This game does not have Steam achievements."
-                    alert.alertStyle = .informational
-                    alert.runModal()
+                    editor?.showStatus("This game does not have Steam achievements.")
                     return
                 }
+                guard !Task.isCancelled else { return }
                 if await fetcher.ensureSchema(appID: appID),
                    let loaded = try? AchievementCatalog.load(appID: appID) {
                     definitions = loaded
                 } else {
-                    let alert = NSAlert()
-                    alert.messageText = "Achievements — \(displayName)"
-                    alert.informativeText = error.localizedDescription
-                    alert.alertStyle = .informational
-                    alert.runModal()
+                    editor?.showStatus(error.localizedDescription)
                     return
                 }
             }
 
+            guard !Task.isCancelled, let editor else { return }
             let current = store.config.achievementSelection(for: appID)
             var selected: Set<String>
             if current?.all == true {
@@ -43,17 +40,15 @@ enum AchievementPickerPresenter {
             selected.formIntersection(Set(definitions.map(\.id)))
 
             let picker = AchievementPicker(definitions: definitions, selected: selected)
-            let alert = NSAlert()
-            alert.messageText = "Achievements — \(displayName)"
-            alert.informativeText = "Choose the achievements to mark as unlocked. "
-                + "macSteam writes them into Steam's local stats cache; restart Steam after "
-                + "saving. Selecting none turns spoofing off and restores the original values. "
-                + "Ticking the profile box also locks the achievements you leave unselected."
-            alert.addButton(withTitle: "Save")
-            alert.addButton(withTitle: "Cancel")
-            alert.accessoryView = picker.view
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            editor.showPicker(picker) {
+                save(picker, definitions: definitions, appID: appID, store: store)
+            }
+        }
+    }
 
+    private static func save(_ picker: AchievementPicker, definitions: [AchievementDefinition],
+                             appID: Int, store: ConfigStore) {
+        Task { @MainActor in
             let ids = picker.selectedIDs
             let upload = picker.uploadToProfile
             do {
