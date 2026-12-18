@@ -1,104 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
   <channel>
     <title>macSteam Config</title>
-    <description>Most recent changes for macSteam Config.</description>
-    <language>en</language>
     <item>
-      <title>Version 0.8.3</title>
-      <pubDate>Fri, 20 Nov 2026 20:05:55 +0000</pubDate>
-      <sparkle:version>14</sparkle:version>
-      <sparkle:shortVersionString>0.8.3</sparkle:shortVersionString>
+      <title>Version 0.8.3.6</title>
+      <pubDate>Fri, 18 Dec 2026 17:00:07 +0000</pubDate>
+      <sparkle:version>18</sparkle:version>
+      <sparkle:shortVersionString>0.8.3.6</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<ul><li>Support Steam build 1794536281</li><li>Fix SteamStub ticket forge</li></ul>]]></description>
-      <enclosure url="https://github.com/crghofficial/macsteam/releases/download/v0.8.3/macSteam-0.8.3.dmg"
-                 type="application/octet-stream"
-                 sparkle:edSignature="39rQMzfu/LyZrlCXSlUWEVxbShryhgYdu4vqA0Ybi81PHtaejLVz8rYntGWqPMawWSXWjcHeqlucptuF3aXHDA=="
-                 length="1881982" />
-    </item>
-    <item>
-      <title>Version 0.8.2</title>
-      <pubDate>Thu, 23 Oct 2026 04:38:12 +0000</pubDate>
-      <sparkle:version>13</sparkle:version>
-      <sparkle:shortVersionString>0.8.2</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<ul><li>Support Steam build 1792618285</li><li>Anchor-based signature resolution survives Steam updates</li></ul>]]></description>
-      <enclosure url="https://github.com/crghofficial/macsteam/releases/download/v0.8.2/macSteam-0.8.2.dmg"
-                 type="application/octet-stream"
-                 sparkle:edSignature="JbFolplpUxOeBh0FZk9FY6Lk6PoFmoCM7vgLrhU12HZ+ZFpkDMW586BjcL/Yj9p4err9UOilXF1zQcn1vGQXCg=="
-                 length="1882787" />
-    </item>
-    <item>
-      <title>Version 0.8.0</title>
-      <pubDate>Wed, 23 Sep 2026 11:46:16 -0400</pubDate>
-      <sparkle:version>11</sparkle:version>
-      <sparkle:shortVersionString>0.8.0</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[Adds support for Steam Client 1788652215, switches manifest provider]]></description>
-      <enclosure url="https://github.com/Selectively11/macsteam/releases/download/v0.8.0/macSteam-Config-0.8.0.zip"
-                 type="application/octet-stream"
-                 sparkle:edSignature="38j1HYAeL7w5pxBcetpzFX5u77Ejm95S1aOirUPl2xBXme/2A9M4bPjzSKGhUc2pfUyR4g+Q/xb75m1z2zcgDg=="
-                 length="1509379" />
-    </item>
-    <item>
-      <title>Version 0.7.1</title>
-      <pubDate>Sat, 05 Sep 2026 00:15:45 -0400</pubDate>
-      <sparkle:version>10</sparkle:version>
-      <sparkle:shortVersionString>0.7.1</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<ul><li>Adds support for SteamStub</li><li>Some correctness changes</li><li>Fixed a bug that zero users encountered that would cause failed downloads in some cases</li></ul>]]></description>
-      <enclosure url="https://github.com/Selectively11/macsteam/releases/download/v0.7.1/macSteam-Config-0.7.1.zip"
-                 type="application/octet-stream"
-                 sparkle:edSignature="nnViWx1f8EhMn02i9VycwFtB2DZ9o3bGUqHfl3UwAyxA9LYZj+FBLyA3FmZrtkvRWKRrzIUmBsXLVd/0ViIhDw=="
-                 length="1508172" />
-    </item>
-    <item>
-      <title>Version 0.7.0</title>
-      <pubDate>Thu, 03 Sep 2026 00:17:49 -0400</pubDate>
-      <sparkle:version>9</sparkle:version>
-      <sparkle:shortVersionString>0.7.0</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<ul><li>Bounded the Store reviews fetch with an 8s timeout so a hung endpoint can no longer stall stat lookups</li><li>Trimmed the signature database to only the entries actually used at runtime</li></ul>]]></description>
-      <enclosure url="https://github.com/Selectively11/macsteam/releases/download/v0.7.0/macSteam-Config-0.7.0.zip"
-                 type="application/octet-stream"
-                 sparkle:edSignature="jts5hRm6CRluo3zdUcrb/CPiWuirFLME/aggBI39uhtHS1B4xOAoTfCWSr82DcFffGdbXv4g9lpfovcjXObeBA=="
-                 length="1506210" />
-    </item>
-    <item>
-      <title>Version 0.6.0</title>
-      <pubDate>Tue, 02 Sep 2026 16:00:00 +0000</pubDate>
-      <sparkle:version>8</sparkle:version>
-      <sparkle:shortVersionString>0.6.0</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<ul><li>Initial Public Release</li></ul>]]></description>
-      <enclosure url="https://github.com/Selectively11/macsteam/releases/download/v0.6.0/macSteam-Config-0.6.0.zip"
-                 type="application/octet-stream"
-                 sparkle:edSignature="sYey5Vir+vUAw0/ivlbgz9+cNfE+DnxWfXUORYnoK+dSLLveISyM4tT9q20efllTudjft+tKgNYH90uflDsnAQ=="
-                 length="1503467" />
-    </item>
-    <item>
-      <title>Version 0.5.6</title>
-      <pubDate>Tue, 02 Sep 2026 15:30:00 +0000</pubDate>
-      <sparkle:version>7</sparkle:version>
-      <sparkle:shortVersionString>0.5.6</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<ul><li>Removed config.yaml header comment</li></ul>]]></description>
-      <enclosure url="https://github.com/Selectively11/macsteam/releases/download/v0.5.6/macSteam-Config-0.5.6.zip"
-                 type="application/octet-stream"
-                 sparkle:edSignature="8a9BuEmseLzmDJ+XR5nVUNn4ywqTUNnb+lhYCE0iYjmjEsxbnuCc5YLHY7H9aRJaO8WCZqm8SIaOae3WSNbuCg=="
-                 length="1503468" />
-    </item>
-    <item>
-      <title>Version 0.5.5</title>
-      <pubDate>Tue, 02 Sep 2026 15:20:00 +0000</pubDate>
-      <sparkle:version>6</sparkle:version>
-      <sparkle:shortVersionString>0.5.5</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<ul><li>Multi-gen zip import (multiple games per zip)</li><li>Folder drag-and-drop import</li><li>Sparkle auto-update support</li></ul>]]></description>
-      <enclosure url="https://github.com/Selectively11/macsteam/releases/download/v0.5.5/macSteam-Config-0.5.5.zip"
-                 type="application/octet-stream"
-                 sparkle:edSignature="jPsMj1f4f0WjoPMwv7subj7N3raRrXIw8DchwLZZVrsKNeKS5qHIsLwo4tPBZ+BwyhI1WYjce2ryU5yfSmd2Cw=="
-                 length="1503476" />
+      <enclosure url="https://github.com/ElfariaKensington/macsteam/releases/download/v0.8.3.6/macSteam-0.8.3.6.dmg" length="2554660"
+                 type="application/octet-stream" sparkle:edSignature="l3Y++cECGU39yCfB3SQMz1ByEVLxD5jsJjwFyodeCkRr95lwUTfpq4wixQbMsLtKWeUw6wnKj4YOqQw5LfXpCw=="/>
     </item>
   </channel>
 </rss>

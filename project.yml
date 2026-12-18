@@ -37,8 +37,8 @@ targets:
         CFBundleExecutable: MacsteamApp
         CFBundleIconFile: AppIcon
         CFBundlePackageType: APPL
-        CFBundleShortVersionString: "0.7.1"
-        CFBundleVersion: "10"
+        CFBundleShortVersionString: "0.8.3.6"
+        CFBundleVersion: "18"
         LSMinimumSystemVersion: "13.0"
         LSApplicationCategoryType: public.app-category.utilities
         NSHumanReadableCopyright: "© 2026 Selectively11"
@@ -49,8 +49,8 @@ targets:
           NSExceptionDomains:
             167.235.229.108:
               NSExceptionAllowsInsecureHTTPLoads: true
-        SUFeedURL: "https://raw.githubusercontent.com/Selectively11/macsteam/main/appcast.xml"
-        SUPublicEDKey: "rDOXzJ+vt12aWeu9hATgvz6q46MlRcgR4gbTfj5YuWQ="
+        SUFeedURL: "https://github.com/ElfariaKensington/macsteam/releases/latest/download/appcast.xml"
+        SUPublicEDKey: "IYXTMGpW+XaL0IOPtN7cbsUpAeKRHAWt9FOln2qgVzU="
         CFBundleURLTypes:
           - CFBundleURLName: com.macsteam.achievements
             CFBundleURLSchemes:
@@ -62,8 +62,8 @@ targets:
         PRODUCT_MODULE_NAME: MacsteamApp
         EXECUTABLE_NAME: MacsteamApp
         GENERATE_INFOPLIST_FILE: NO
-        MARKETING_VERSION: "0.7.1"
-        CURRENT_PROJECT_VERSION: "10"
+        MARKETING_VERSION: "0.8.3.6"
+        CURRENT_PROJECT_VERSION: "18"
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
     postCompileScripts:
       - name: "Embed payload, signatures, and icon"

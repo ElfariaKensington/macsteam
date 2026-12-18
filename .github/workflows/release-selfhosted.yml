@@ -52,6 +52,12 @@ jobs:
           rm -f "$DMG"
           hdiutil create -volname "macSteam" -srcfolder "$APP" -ov -format UDZO "$DMG"
 
+      - name: Verify package and sign update
+        env:
+          VERSION: ${{ inputs.version }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: bash scripts/sign-release.sh "$VERSION"
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -61,6 +67,6 @@ jobs:
         run: |
           DMG="macSteam-${VERSION}.dmg"
           NOTES="${RELEASE_NOTES:-macSteam v${VERSION}}"
-          gh release create "v${VERSION}" "$DMG" \
+          gh release create "v${VERSION}" "$DMG" appcast.xml \
             --target "$GITHUB_SHA" --draft="$DRAFT" --title "v${VERSION}" \
             --notes "$NOTES"
