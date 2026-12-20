@@ -77,7 +77,7 @@ let userStatsFn = firstSymbol(
     (1...13).reversed().map { String(format: "SteamAPI_SteamUserStats_v%03d", $0) },
     SteamUserStats_t.self)
 let appsFn = firstSymbol(
-    (1...8).reversed().map { String(format: "SteamAPI_SteamApps_v%03d", $0) },
+    (1...9).reversed().map { String(format: "SteamAPI_SteamApps_v%03d", $0) },
     SteamApps_t.self)
 let requestFn = symbol("SteamAPI_ISteamUserStats_RequestCurrentStats", RequestCurrentStats_t.self)
 let setFn = symbol("SteamAPI_ISteamUserStats_SetAchievement", SetAchievement_t.self)
@@ -135,6 +135,9 @@ if allIDs.isEmpty {
     let allSet = Set(allIDs)
     for id in allIDs {
         if selected.contains(id) {
+            // The local cache can already be unlocked while the profile is
+            // still locked. Force a transition before the single StoreStats.
+            _ = clearFn(userStats, id)
             if setFn(userStats, id) { storedCount += 1 }
         } else {
             clearAttempts += 1
