@@ -397,6 +397,11 @@ static void sx_init(void) {
     sx_steamui_restore_disk();
 
     SX_LOG("macsteam loaded into %s (pid %d)", getprogname(), getpid());
+    {
+        const char *ins = getenv("DYLD_INSERT_LIBRARIES");
+        if (ins && ins[0])
+            SX_LOG("DYLD_INSERT_LIBRARIES=%s", ins);
+    }
 
     corrupt_packageinfo_vdf();
 

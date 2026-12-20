@@ -142,7 +142,9 @@ enum SteamInstaller {
         let existing = insertedLibraries().filter {
             $0 != ours && FileManager.default.fileExists(atPath: $0)
         }
-        return ([ours] + existing).joined(separator: ":")
+        // Place macsteam last so dyld binds Steam Helper's open/openat/fopen to
+        // macsteam first; macsteam chains to earlier interposers (e.g. NotProton).
+        return (existing + [ours]).joined(separator: ":")
     }
 
     // MARK: - Shell primitives

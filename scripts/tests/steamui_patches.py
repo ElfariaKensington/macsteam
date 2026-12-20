@@ -202,24 +202,27 @@ int main(int argc, char **argv) { copy(argv[1], argv[2], 0); copy(argv[3], argv[
     if js_rel.startswith('chunk~'):
         # Leftovers from a legacy installation must not shadow the current chunk.
         (ui / 'sp.js').write_text('const stale = {SharedLibrary:"obsolete"};')
-    for name in ('Steam Helper', 'Steam Helper GPU'):
-        exe = root / name
-        subprocess.run(['clang', '-o', str(exe), str(reader_c)], check=True)
-        js_out, css_out = root / (name + '.js'), root / (name + '.css')
-        subprocess.run([str(exe), str(ui / js_rel), str(js_out), str(ui / css_rel), str(css_out)],
-                       env=dict(env, DYLD_INSERT_LIBRARIES='%s:%s' % (lib, outer)), check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        js, css = js_out.read_bytes(), css_out.read_bytes()
-        if name == 'Steam Helper':
-            check(js.endswith(b'/*outer*/') and js[:-9] == cloud_out.read_bytes() if cloud_out.exists() else False,
-                  'Steam Helper: %s is Cloud-patched and the outer library still sees the patch' % js_rel)
-            classes = [result.get(('key', key), '') for key in KEYS[:2]]
-            rule = css[len(original_css):].split(b'{')[0].split(b'\n')[-1].split(b',')
-            check(css.startswith(original_css) and all(c and b'.' + c.encode() in rule for c in classes),
-                  'Steam Helper: %s gets both sharing selectors' % css_rel)
-        else:
-            check(js == original_js + b'/*outer*/' and css == original_css,
-                  'other processes get the original files')
+    for order_label, insert_val in (('macsteam:outer', '%s:%s' % (lib, outer)),
+                                    ('outer:macsteam', '%s:%s' % (outer, lib))):
+        for name in ('Steam Helper', 'Steam Helper GPU'):
+            exe = root / name
+            if not exe.exists():
+                subprocess.run(['clang', '-o', str(exe), str(reader_c)], check=True)
+            js_out, css_out = root / (name + '.js'), root / (name + '.css')
+            subprocess.run([str(exe), str(ui / js_rel), str(js_out), str(ui / css_rel), str(css_out)],
+                           env=dict(env, DYLD_INSERT_LIBRARIES=insert_val), check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            js, css = js_out.read_bytes(), css_out.read_bytes()
+            if name == 'Steam Helper':
+                check(js.endswith(b'/*outer*/') and js[:-9] == cloud_out.read_bytes() if cloud_out.exists() else False,
+                      'Steam Helper (%s): %s is Cloud-patched and composes with the other library' % (order_label, js_rel))
+                classes = [result.get(('key', key), '') for key in KEYS[:2]]
+                rule = css[len(original_css):].split(b'{')[0].split(b'\n')[-1].split(b',')
+                check(css.startswith(original_css) and all(c and b'.' + c.encode() in rule for c in classes),
+                      'Steam Helper (%s): %s gets both sharing selectors' % (order_label, css_rel))
+            else:
+                check(js == original_js + b'/*outer*/' and css == original_css,
+                      'other processes (%s) get the original files' % order_label)
     check((ui / js_rel).read_bytes() == original_js and (ui / css_rel).read_bytes() == original_css,
           'files on disk are untouched')
 
