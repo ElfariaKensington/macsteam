@@ -548,6 +548,70 @@ static void test_create_missing_cache(void) {
     assert(access(state_path, F_OK) != 0);
 }
 
+static void test_preserve_ingame_earned(void) {
+    char schema_path[1200], cache_path[1200];
+    snprintf(schema_path, sizeof(schema_path), "%s/UserGameStatsSchema_789.bin", g_stats);
+    snprintf(cache_path, sizeof(cache_path), "%s/UserGameStats_42_789.bin", g_stats);
+
+    sx_bkv_node_t *schema = build_schema();
+    write_blob(schema_path, schema);
+    sx_bkv_free(schema);
+
+    static sx_config_t cfg;
+    static sx_ach_app_t app;
+    static char *pick_a[] = {(char *)"ACH_A"};
+    static char *pick_c[] = {(char *)"ACH_C"};
+    static int apps[] = {789};
+    memset(&cfg, 0, sizeof(cfg));
+    memset(&app, 0, sizeof(app));
+    cfg.app_ids = apps; cfg.app_count = 1;
+    app.app_id = 789; app.ids = pick_a; app.id_count = 1;
+    cfg.ach_apps = &app; cfg.ach_app_count = 1;
+    sx_config_current = &cfg;
+
+    // 1. Manually spoof ACH_A (bit 0).
+    sx_ach_spoof_sync();
+    sx_bkv_node_t *cache = read_blob(cache_path);
+    assert(cache && node_int(cache, "0", "data") == 0x1);
+
+    // 2. Simulate the game legitimately unlocking ACH_B (bit 1) in-game.
+    sx_bkv_node_t *s0 = sx_bkv_ensure_section(cache, "0");
+    assert(s0 && sx_bkv_set_int(s0, "data", 0x3));
+    sx_bkv_node_t *times = sx_bkv_ensure_section(s0, "AchievementTimes");
+    assert(times && sx_bkv_set_int(times, "1", 1790000123));
+    write_blob(cache_path, cache);
+    sx_bkv_free(cache);
+
+    // 3. Change manual selection from ACH_A to ACH_C (bit 2).
+    //    ACH_A must be removed, ACH_C added, and in-game ACH_B preserved.
+    app.ids = pick_c; app.id_count = 1;
+    sx_ach_spoof_sync();
+    cache = read_blob(cache_path);
+    assert(cache && node_int(cache, "0", "data") == 0x6);
+    const sx_bkv_node_t *t = sx_bkv_child(sx_bkv_child(cache, "0"), "AchievementTimes");
+    assert(t);
+    const sx_bkv_node_t *t1 = sx_bkv_child(t, "1");
+    assert(t1 && t1->type == SX_BKV_INT && t1->v.i32 == 1790000123);
+    assert(sx_bkv_child(t, "0") == NULL);
+    assert(sx_bkv_child(t, "2") != NULL);
+    sx_bkv_free(cache);
+
+    // 4. Clear all manual spoofs and simulate restart: in-game ACH_B must remain.
+    cfg.ach_app_count = 0;
+    sx_ach_spoof_sync();
+    cache = read_blob(cache_path);
+    assert(cache && node_int(cache, "0", "data") == 0x2);
+    t = sx_bkv_child(sx_bkv_child(cache, "0"), "AchievementTimes");
+    assert(t && sx_bkv_child(t, "1") && sx_bkv_child(t, "1")->v.i32 == 1790000123);
+    assert(sx_bkv_child(t, "2") == NULL);
+    sx_bkv_free(cache);
+
+    sx_ach_spoof_startup_sync();
+    cache = read_blob(cache_path);
+    assert(cache && node_int(cache, "0", "data") == 0x2);
+    sx_bkv_free(cache);
+}
+
 int main(void) {
     sx_log_level = SX_LVL_WARN;
 
@@ -570,6 +634,7 @@ int main(void) {
     test_full_cycle();
     test_game_progress();
     test_create_missing_cache();
+    test_preserve_ingame_earned();
 
     puts("Achievement spoof checks passed");
     return 0;
