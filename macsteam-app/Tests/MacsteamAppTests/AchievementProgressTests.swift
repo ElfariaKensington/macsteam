@@ -4,6 +4,52 @@ import XCTest
 @testable import MacsteamApp
 
 final class AchievementProgressTests: XCTestCase {
+    func testEarnedAchievementsUseRecentAccountsCache() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let config = root.appendingPathComponent("config")
+        let stats = root.appendingPathComponent("appcache/stats")
+        try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: stats, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let users = """
+            "users"
+            {
+                "76561197960265770"
+                {
+                    "timestamp" "200"
+                }
+                "76561197960265771"
+                {
+                    "timestamp" "100"
+                }
+            }
+            """
+        try Data(users.utf8).write(to: config.appendingPathComponent("loginusers.vdf"))
+
+        // Stat 7 has two unlocked bits. Only bit 0 has an earned timestamp.
+        func number(_ key: String, _ value: UInt32) -> [UInt8] {
+            [2] + Array(key.utf8) + [0] + withUnsafeBytes(of: value.littleEndian) { Array($0) }
+        }
+        func writeStats(account: Int, mask: UInt32, time: UInt32) throws {
+            var bytes: [UInt8] = [0] + Array("cache".utf8) + [0, 0, 55, 0]
+            bytes += number("data", mask)
+            bytes += [0] + Array("AchievementTimes".utf8) + [0]
+            bytes += number("0", time)
+            bytes += number("1", UInt32(AchievementCatalog.manualUnlockTimestamp))
+            bytes += [8, 8, 8]
+            try Data(bytes).write(to: stats.appendingPathComponent("UserGameStats_\(account)_123.bin"))
+        }
+        try writeStats(account: 42, mask: 3, time: 1_700_000_000)
+        try writeStats(account: 43, mask: 4, time: 0)
+        let definitions = ["EARNED", "MANUAL", "OTHER_ACCOUNT"].enumerated().map { bit, id in
+            AchievementDefinition(id: id, statID: 7, bit: bit, name: id, detail: "",
+                                  hidden: false, permission: 0)
+        }
+        XCTAssertEqual(AchievementCatalog.earnedIDs(appID: 123, definitions: definitions, steamRoot: root),
+                       ["EARNED"])
+    }
+
     @MainActor
     func testStatsBeforeSchemaAndSchemaReplacement() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -72,5 +118,19 @@ final class AchievementProgressTests: XCTestCase {
             js.evaluateScript("profile.state.data = {steamid: other, achievements: {}}; notify({query: profile})")
             XCTAssertEqual(js.evaluateScript("Object.keys(profile.state.data.achievements).length")?.toInt32(), 0)
         }
+    }
+}
+
+final class SteamAchievementUploaderTests: XCTestCase {
+    func testReadsResponseAlongsideSteamDiagnostics() {
+        let output = """
+            [S_API] SteamAPI_Init(): Loaded steamclient.dylib OK.
+            {"ok":true,"message":"Uploaded 1 achievement."}
+            Steam API shutdown
+            """
+        let result = SteamAchievementUploader.response(from: Data(output.utf8))
+
+        XCTAssertTrue(result.ok)
+        XCTAssertEqual(result.message, "Uploaded 1 achievement.")
     }
 }

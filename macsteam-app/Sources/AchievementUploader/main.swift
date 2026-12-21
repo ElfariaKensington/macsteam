@@ -1,4 +1,4 @@
-// Standalone uploader: loads the game's own Steamworks shim and stores the
+// Standalone uploader: loads a native Steamworks shim and stores the
 // selected achievements on the account. Only works for apps the account owns.
 import Darwin
 import Foundation
@@ -77,7 +77,7 @@ let userStatsFn = firstSymbol(
     (1...13).reversed().map { String(format: "SteamAPI_SteamUserStats_v%03d", $0) },
     SteamUserStats_t.self)
 let appsFn = firstSymbol(
-    (1...8).reversed().map { String(format: "SteamAPI_SteamApps_v%03d", $0) },
+    (1...9).reversed().map { String(format: "SteamAPI_SteamApps_v%03d", $0) },
     SteamApps_t.self)
 let requestFn = symbol("SteamAPI_ISteamUserStats_RequestCurrentStats", RequestCurrentStats_t.self)
 let setFn = symbol("SteamAPI_ISteamUserStats_SetAchievement", SetAchievement_t.self)
@@ -89,7 +89,7 @@ guard !initFns.isEmpty else {
     fail("The game's Steamworks library exports neither SteamAPI_Init nor SteamAPI_InitSafe.")
 }
 guard let userStatsFn, let appsFn, let setFn, let storeFn, let subscribedFn else {
-    fail("The game's Steamworks library is missing achievement functions.")
+    fail("The Steamworks library is missing required achievement or subscription functions.")
 }
 
 var initialized = false

@@ -1,4 +1,4 @@
-// Runs the bundled AchievementUploader against a game's own Steamworks shim.
+// Runs the bundled AchievementUploader against a native Steamworks shim.
 import Foundation
 
 enum SteamworksShim {
@@ -33,10 +33,12 @@ enum SteamworksShim {
         return nil
     }
 
-    /// Windows games ship a PE steam_api64.dll that this arm64 helper cannot
-    /// dlopen. Steamworks shims are app-agnostic, so use any arm64
-    /// libsteam_api.dylib from another installed game with the target app ID.
     static func nativeShim(appID: Int) -> URL? {
+        // Steam's own shim matches the running client and works for Windows
+        // games too. The helper supplies the target app ID separately.
+        let clientShim = Paths.innerClientMacOS.appendingPathComponent(
+            "Frameworks/Steam Helper.app/Contents/MacOS/libsteam_api.dylib")
+        if isArm64(clientShim) { return clientShim }
         if let own = find(appID: appID), isArm64(own) { return own }
         return genericShim()
     }
@@ -111,21 +113,24 @@ enum SteamAchievementUploader {
                 process.standardError = FileHandle.nullDevice
                 do {
                     try process.run()
-                    process.waitUntilExit()
                     let data = output.fileHandleForReading.readDataToEndOfFile()
-                    if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       let ok = object["ok"] as? Bool,
-                       let message = object["message"] as? String {
-                        continuation.resume(returning: Result(ok: ok, message: message))
-                    } else {
-                        continuation.resume(returning: Result(
-                            ok: false,
-                            message: "Steam did not return a usable response from the uploader."))
-                    }
+                    process.waitUntilExit()
+                    continuation.resume(returning: response(from: data))
                 } catch {
                     continuation.resume(returning: Result(ok: false, message: error.localizedDescription))
                 }
             }
         }
+    }
+
+    static func response(from data: Data) -> Result {
+        // The native library can write diagnostics to stdout alongside our JSON.
+        for line in data.split(separator: 0x0A).reversed() {
+            guard let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  let ok = object["ok"] as? Bool,
+                  let message = object["message"] as? String else { continue }
+            return Result(ok: ok, message: message)
+        }
+        return Result(ok: false, message: "Steam did not return a usable response from the uploader.")
     }
 }
