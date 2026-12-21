@@ -212,13 +212,15 @@ final class PropertiesAchievementHandler {
             } else {
                 selected = Set(selection?.ids ?? [])
             }
+            let earned = AchievementCatalog.earnedIDs(appID: appID, definitions: definitions)
             let rows: [[String: Any]] = definitions.map { definition in
                 [
                     "id": definition.id,
                     "name": definition.name,
                     "description": definition.detail,
                     "hidden": definition.hidden,
-                    "selected": selected.contains(definition.id),
+                    "selected": earned.contains(definition.id) || selected.contains(definition.id),
+                    "earned": earned.contains(definition.id),
                 ]
             }
             return Result(ok: true, message: "", data: ["appid": appID, "achievements": rows])
@@ -295,12 +297,18 @@ final class PropertiesAchievementHandler {
                 : Array(Set(ids).intersection(known)).sorted()
 
             do {
-                if chosen.isEmpty {
+                let earned = AchievementCatalog.earnedIDs(appID: appID, definitions: definitions)
+                let current = store.config.achievementSelection(for: appID)
+                let configuredIDs = Set(current?.ids ?? [])
+                let manual = chosen.filter {
+                    !earned.contains($0) || current?.all == true || configuredIDs.contains($0)
+                }
+                if manual.isEmpty {
                     try store.setAchievementAll(appID, enabled: false)
-                } else if chosen.count == definitions.count && !definitions.isEmpty {
+                } else if manual.count == definitions.count && !definitions.isEmpty {
                     try store.setAchievementAll(appID, enabled: true)
                 } else {
-                    try store.setAchievementIDs(appID, ids: chosen)
+                    try store.setAchievementIDs(appID, ids: manual)
                 }
                 CFNotificationCenterPostNotification(
                     CFNotificationCenterGetDarwinNotifyCenter(),
@@ -308,10 +316,10 @@ final class PropertiesAchievementHandler {
                     nil, nil, true)
 
                 var message: String
-                if chosen.isEmpty {
-                    message = "Achievement spoofing cleared and applied."
+                if manual.isEmpty {
+                    message = "No manual achievement unlocks are selected."
                 } else {
-                    message = "Applied \(chosen.count) achievement\(chosen.count == 1 ? "" : "s")."
+                    message = "Applied \(manual.count) manual achievement unlock\(manual.count == 1 ? "" : "s")."
                 }
 
                 if request.upload == true {
@@ -585,23 +593,10 @@ final class SteamQueryCacheAchievementBridge {
     }
 
     private static func parseStatsFile(url: URL, schemaURL: URL) -> [String: Int]? {
-        guard let data = try? Data(contentsOf: url),
-              let cache = try? BKV.parse(data),
-              let schema = try? BKV.parse(Data(contentsOf: schemaURL)) else {
+        guard let schema = try? BKV.parse(Data(contentsOf: schemaURL)) else {
             return nil
         }
-        let defs = AchievementCatalog.parse(schema)
-        var earned: [String: Int] = [:]
-        for def in defs {
-            guard def.bit >= 0 && def.bit < 32,
-                  let statNode = cache.child(String(def.statID)),
-                  let mask = statNode.child("data")?.intValue else { continue }
-            if (UInt32(bitPattern: Int32(truncatingIfNeeded: mask)) & (UInt32(1) << def.bit)) != 0 {
-                let ts = Int(statNode.child("AchievementTimes")?.child(String(def.bit))?.intValue ?? 0)
-                earned[def.id] = ts
-            }
-        }
-        return earned
+        return AchievementCatalog.cachedUnlockTimes(at: url, definitions: AchievementCatalog.parse(schema))
     }
 
     func sync(targetID: String, endpoint: URL, session: URLSession) async {
@@ -733,7 +728,7 @@ final class SteamQueryCacheAchievementBridge {
                 const earnedHit = acctEarned && Object.prototype.hasOwnProperty.call(acctEarned, a.api_name);
                 const earnedTime = earnedHit ? acctEarned[a.api_name] : 0;
                 // The cache writer reserves this timestamp for manual entries.
-                const gameDated = earnedTime > 0 && earnedTime !== 1191999600;
+                const gameDated = earnedTime > 0 && earnedTime !== \(AchievementCatalog.manualUnlockTimestamp);
                 const hiddenHit = hiddenSet && hiddenSet.has(a.api_name);
                 if (hiddenHit && !gameDated) {
                   // macSteam unlocked this one earlier and it is no longer

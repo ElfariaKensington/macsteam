@@ -10,6 +10,7 @@ import Foundation
 
 struct AchievementSpoofRecord: Equatable {
     let appID: Int
+    let accountID: UInt32
     let statID: UInt32
     let spoofedMask: UInt32
 }
@@ -33,12 +34,14 @@ enum AchievementSpoofState {
             // v1 app account stat section_present data|- count [bit:time...] [mask]
             guard fields.count >= 7, fields[0] == "v1",
                   let appID = Int(fields[1]),
+                  let accountID = UInt32(fields[2]),
                   let statID = UInt32(fields[3]),
                   let count = Int(fields[6]), count >= 0,
                   fields.count > 7 + count,
                   let mask = UInt32(fields[7 + count], radix: 16),
                   mask != 0 else { continue }
             records.append(AchievementSpoofRecord(appID: appID,
+                                                  accountID: accountID,
                                                   statID: statID,
                                                   spoofedMask: mask))
         }

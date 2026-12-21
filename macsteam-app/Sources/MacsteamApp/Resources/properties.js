@@ -340,6 +340,9 @@
           ? detail + (/hidden achievement/i.test(detail) ? "" : "  ·  Hidden achievement")
           : "Hidden achievement";
       }
+      if (achievement.earned) {
+        description = description ? description + "  ·  Already unlocked" : "Already unlocked";
+      }
       if (description) {
         const desc = document.createElement("span");
         desc.textContent = description;
@@ -463,12 +466,7 @@
     toast(message || (ok ? "Selection cleared."
       : "macSteam could not clear the selection."), !ok);
 
-    if (ok) {
-      panelSelection.clear();
-      panelBoxes.forEach((box) => { box.checked = false; });
-      panelUpload.checked = false;
-      updatePanelCount();
-    }
+    if (ok && panelActive) await loadPanel();
   }
 
   function buildPanel() {
@@ -487,7 +485,7 @@
 
     const intro = document.createElement("div");
     intro.textContent = "Choose the achievements to mark as unlocked. " +
-      "Changes are stored in Steam's local stats cache. " +
+      "Achievements already unlocked in Steam are selected when this tab opens. " +
       "Ticking the profile box also locks the achievements you leave unselected on your Steam profile.";
     intro.style.cssText = "font-size:13px;color:#8b929a;line-height:1.45;" +
       "margin:0 0 12px;max-width:620px;";

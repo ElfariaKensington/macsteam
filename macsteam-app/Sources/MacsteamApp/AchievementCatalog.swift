@@ -31,6 +31,9 @@ enum AchievementCatalogError: LocalizedError {
 }
 
 enum AchievementCatalog {
+    // Matches SX_ACH_FALLBACK_UNLOCK_TIME in the native stats writer.
+    static let manualUnlockTimestamp = 1191999600
+
     static func schemaURL(appID: Int) -> URL {
         Paths.steamRoot.appendingPathComponent("appcache/stats/UserGameStatsSchema_\(appID).bin")
     }
@@ -48,6 +51,39 @@ enum AchievementCatalog {
         let definitions = parse(root)
         guard !definitions.isEmpty else { throw AchievementCatalogError.noAchievements }
         return definitions
+    }
+
+    static func cachedUnlockTimes(at url: URL, definitions: [AchievementDefinition]) -> [String: Int]? {
+        guard let data = try? Data(contentsOf: url), let cache = try? BKV.parse(data) else {
+            return nil
+        }
+        var unlocked: [String: Int] = [:]
+        for definition in definitions {
+            guard (0..<32).contains(definition.bit),
+                  let stat = cache.child(String(definition.statID)),
+                  let mask = stat.child("data")?.intValue,
+                  UInt32(truncatingIfNeeded: mask) & (1 << definition.bit) != 0 else { continue }
+            unlocked[definition.id] = Int(stat.child("AchievementTimes")?
+                .child(String(definition.bit))?.intValue ?? 0)
+        }
+        return unlocked
+    }
+
+    static func earnedIDs(appID: Int, definitions: [AchievementDefinition],
+                          steamRoot: URL = Paths.steamRoot) -> Set<String> {
+        guard let accountID = SteamLibrary.recentAccountID(steamRoot: steamRoot) else { return [] }
+        let url = steamRoot.appendingPathComponent("appcache/stats/UserGameStats_\(accountID)_\(appID).bin")
+        guard let unlocked = cachedUnlockTimes(at: url, definitions: definitions) else { return [] }
+        let journal = AchievementSpoofState.records().filter {
+            $0.accountID == accountID && $0.appID == appID
+        }
+        return Set(definitions.compactMap { definition -> String? in
+            guard let time = unlocked[definition.id], time != manualUnlockTimestamp else { return nil }
+            let pendingManualUnlock = time <= 0 && journal.contains {
+                $0.statID == definition.statID && $0.spoofedMask & (1 << definition.bit) != 0
+            }
+            return pendingManualUnlock ? nil : definition.id
+        })
     }
 
     static func parse(_ root: BKVNode) -> [AchievementDefinition] {
