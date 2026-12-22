@@ -34,6 +34,7 @@ SRCS := src/core/loader.c \
         src/feats/dlc.c \
         src/feats/package.c \
         src/feats/license.c \
+        src/feats/schema_owners.c \
         src/feats/depot.c \
         src/feats/ticket.c \
         src/util/log.c \
@@ -52,6 +53,7 @@ SRCS := src/core/loader.c \
         src/hooks/hook_license.c \
         src/hooks/hook_manifest.c \
         src/hooks/hook_relaunch.c \
+        src/hooks/hook_stats.c \
         src/hooks/hook_ticket.c \
         src/hooks/hook_steamui.c \
         src/hooks/steamui_css.c \

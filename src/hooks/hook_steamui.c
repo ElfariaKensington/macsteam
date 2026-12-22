@@ -284,18 +284,39 @@ static size_t get_css_hashes(const char *css_path, char out_hashes[4][64]) {
     size_t dir_len = (size_t)(ui - css_path) + 9; // includes "/steamui/"
     char sp_path[2048];
     struct stat disk_st;
-    if (!find_main_js_in_dir(css_path, css_path, dir_len, sp_path, &disk_st))
-        return 0;
 
     pthread_mutex_lock(&g_keys_mu);
 
+    // Fast path: reuse cached sp_path + hashes if the file on disk is unchanged,
+    // avoiding re-scanning every chunk~*.js in steamui/ on every CSS open().
+    int cache_hit = 0;
+    if (g_key_cache.valid &&
+        g_key_cache.hide_whats_new == g_hide_whats_new &&
+        strncmp(g_key_cache.sp_path, css_path, dir_len) == 0 &&
+        stat(g_key_cache.sp_path, &disk_st) == 0 &&
+        g_key_cache.sp_size == disk_st.st_size &&
+        g_key_cache.sp_mtime_sec == disk_st.st_mtimespec.tv_sec &&
+        g_key_cache.sp_mtime_nsec == disk_st.st_mtimespec.tv_nsec) {
+        cache_hit = 1;
+    }
+
+    if (!cache_hit) {
+        pthread_mutex_unlock(&g_keys_mu);
+        if (!find_main_js_in_dir(css_path, css_path, dir_len, sp_path, &disk_st))
+            return 0;
+        pthread_mutex_lock(&g_keys_mu);
+    } else {
+        snprintf(sp_path, sizeof(sp_path), "%s", g_key_cache.sp_path);
+    }
+
     // Key the cache by the on-disk sp.js stat so re-resolution triggers on Steam updates.
-    if (!g_key_cache.valid ||
-        strcmp(g_key_cache.sp_path, sp_path) != 0 ||
-        g_key_cache.sp_size != disk_st.st_size ||
-        g_key_cache.sp_mtime_sec != disk_st.st_mtimespec.tv_sec ||
-        g_key_cache.sp_mtime_nsec != disk_st.st_mtimespec.tv_nsec ||
-        g_key_cache.hide_whats_new != g_hide_whats_new) {
+    if (!cache_hit &&
+        (!g_key_cache.valid ||
+         strcmp(g_key_cache.sp_path, sp_path) != 0 ||
+         g_key_cache.sp_size != disk_st.st_size ||
+         g_key_cache.sp_mtime_sec != disk_st.st_mtimespec.tv_sec ||
+         g_key_cache.sp_mtime_nsec != disk_st.st_mtimespec.tv_nsec ||
+         g_key_cache.hide_whats_new != g_hide_whats_new)) {
 
         size_t sp_len = 0;
         char *sp_js = read_chained_file(sp_path, &sp_len);
