@@ -88,22 +88,22 @@ inline GlassOpticalParams makeGlassParams(GlassVariant variant, bool darkMode, V
 
         case GlassVariant::Menu:
             // Silky translucent Liquid Glass matched to macOS 27 NSGlassEffectView:
-            // 100% deep Gaussian blur (zero sharp ghosting), smooth frosted lift, crisp rim.
+            // 100% deep Gaussian blur (zero sharp ghosting), deep smoked translucent glass, crisp rim.
             p.refractionAmount   = 22.0f;
             p.refractionHeight   = 11.0f;
             p.blurMix            = 1.00f;
-            p.saturation         = darkMode ? 1.24f : 1.24f;
-            p.faceWhite          = darkMode ? 0.78f : 1.00f;
-            p.faceBlack          = darkMode ? 0.22f : 0.18f;
-            p.maxLuma            = darkMode ? 0.44f : 0.99f;
+            p.saturation         = darkMode ? 1.28f : 1.24f;
+            p.faceWhite          = darkMode ? 0.58f : 1.00f;
+            p.faceBlack          = darkMode ? 0.00f : 0.18f;
+            p.maxLuma            = darkMode ? 0.36f : 0.99f;
             p.rimHighlightAmount = darkMode ? 0.68f : 0.78f;
             p.rimSpreadRad       = 2.0943951f;
             p.bleedAmount        = darkMode ? 0.14f : 0.14f;
             p.dispersion         = 0.0f;
             p.shadowOffsetY      = 8.0f;
             p.shadowBlur         = 24.0f;
-            p.shadowAlpha        = darkMode ? 0.30f : 0.11f;
-            p.fillColor          = darkMode ? Vec4::rgba(0.24f, 0.245f, 0.265f, 0.34f)
+            p.shadowAlpha        = darkMode ? 0.36f : 0.11f;
+            p.fillColor          = darkMode ? Vec4::rgba(0.03f, 0.032f, 0.04f, 0.28f)
                                             : Vec4::rgba(0.985f, 0.985f, 0.995f, 0.36f);
             break;
 

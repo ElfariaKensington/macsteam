@@ -502,7 +502,12 @@ void msWidget(MSChrome *s,MSWidget w,const char *title,CGImageRef backdrop){
         if(w.primary){
             drawGlassPopoverFrame(ctx,out,box,{w.x,w.y},1);
             auto &panel=out.glassOverlay.back();
-            panel.fillColor=w.dark?Vec4::rgba(.1,.11,.12,.64):Vec4::rgba(.98,.985,1,.69);
+            panel.faceWhite=w.dark?.58f:1.f;
+            panel.faceBlack=w.dark?0.f:.18f;
+            panel.maxLuma=w.dark?.36f:.99f;
+            panel.saturation=w.dark?1.28f:1.24f;
+            panel.rimHighlightAmount=(w.dark?.68f:.78f)*ctx.optRim;
+            panel.fillColor=w.dark?Vec4::rgba(.03f,.032f,.04f,.30f):Vec4::rgba(.98f,.985f,1.f,.69f);
             panel.shadowAlpha=0;
         }
         else out.glassMain.push_back(makeGlassCmd(ctx,box,21,GlassVariant::Menu));
@@ -546,9 +551,6 @@ void msWidget(MSChrome *s,MSWidget w,const char *title,CGImageRef backdrop){
             menu.style.rowHeight=34;
             menu.style.separatorHeight=12;
             menu.style.fontSize=13;
-            menu.glassStyle.fillColor=w.dark?Vec4::rgba(.09,.1,.12,.54):Vec4::rgba(.98,.985,1,.55);
-            menu.glassStyle.blurMix=.94f;
-            menu.glassStyle.saturation=1.23f;
             menu.glassStyle.cornerRadius=21;
             menu.glassStyle.shadowAlpha=0;
             menu.addItem(title,0).isSectionHeader=true;
@@ -575,6 +577,13 @@ void msWidget(MSChrome *s,MSWidget w,const char *title,CGImageRef backdrop){
             add("Remove","sf:trash",6);
             menu.open({0,0},menu.items,w.w,w.h,false,w.w);
         }
+        menu.glassStyle.fillColor=w.dark?Vec4::rgba(.03f,.032f,.04f,.28f):Vec4::rgba(.98f,.985f,1.f,.55f);
+        menu.glassStyle.blurMix=w.dark?1.0f:.94f;
+        menu.glassStyle.saturation=w.dark?1.28f:1.23f;
+        menu.glassStyle.faceWhite=w.dark?.58f:1.f;
+        menu.glassStyle.faceBlack=w.dark?0.f:.18f;
+        menu.glassStyle.maxLuma=w.dark?.36f:.99f;
+        menu.glassStyle.rimHighlightAmount=w.dark?.68f:.78f;
         menu.draw(ctx,out,&renderer);
         break;
     }
