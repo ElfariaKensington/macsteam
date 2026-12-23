@@ -133,10 +133,11 @@ template<class D, class T, class Config> class ValueControl {
     }
     bool moving() const {
         if (!animated) return false;
-        auto sp = [](const Spring1D& s) {
-            return std::abs(s.value - s.target) > 0.002f || std::abs(s.velocity) > 0.02f;
+        const float liftTarget = state_.pressed ? 1.0f : 0.0f;
+        auto sp = [](const Spring1D& s, float target) {
+            return std::abs(s.value - target) > 0.002f || std::abs(s.velocity) > 0.02f;
         };
-        return position_.running() || sp(lift_) || sp(gel_.wobble);
+        return position_.running() || sp(lift_, liftTarget) || sp(gel_.wobble, gel_.wobble.target);
     }
     void tick(float seconds) {
         if (seconds <= 0) return;

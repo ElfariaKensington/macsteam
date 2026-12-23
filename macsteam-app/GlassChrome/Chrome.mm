@@ -93,7 +93,7 @@ struct MSChrome {
 };
 MSChrome *msCreate(void *layer){
     auto state=std::make_unique<MSChrome>();
-    if(!state->renderer.init(layer,2))return nullptr;
+    state->renderer.init(layer,2);
     state->layer=layer;
     state->ctx.custom=&state->style;
     state->ctx.showButtonFocusRings=false;

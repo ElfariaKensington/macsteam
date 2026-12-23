@@ -108,6 +108,7 @@ int main() {
 
     Switch toggle;
     toggle.frame={8,5,54,24};
+    toggle.animated=true;
     toggle.continuous=false;
     assert(!toggle.moving());
     int changes=0;
@@ -137,7 +138,7 @@ int main() {
     assert(button.state().pressed);
     button.input({InputEvent::MouseUp,20,20});
     assert(changes==2 && !button.state().pressed);
-    button.input({InputEvent::MouseLeave,-10,-10});
+    button.input({InputEvent::MouseMove,-10,-10});
     for(int i=0;i<180;i++)button.tick(1.f/120.f);
     assert(!button.moving());
 }

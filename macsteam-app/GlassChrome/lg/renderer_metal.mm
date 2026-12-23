@@ -847,6 +847,7 @@ bool MetalRenderer::init(void* caMetalLayer, float scaleFactor) {
 }
 
 void MetalRenderer::resize(int pixelW, int pixelH, float scaleFactor) {
+    if (!impl_->device) return;
     invalidateFrame();
     float nextScale = scaleFactor > 0.0f ? scaleFactor : 2.0f;
     if (nextScale != impl_->scale || !impl_->atlas) {
@@ -864,6 +865,7 @@ void MetalRenderer::resize(int pixelW, int pixelH, float scaleFactor) {
 
 float MetalRenderer::measureTextWidth(const std::string& text, float sizePt, FontWeight weight) {
     if (text.empty()) return 0.0f;
+    if (!impl_->device) return float(text.size()) * sizePt * 0.55f;
     const CachedTextRun& r = impl_->getOrRasterizeText(text, sizePt, weight);
     return std::max(0.0f, r.wPt - 4.0f);
 }
@@ -880,6 +882,7 @@ bool MetalRenderer::captureNextFrameToPNG(const std::string& path) {
 }
 
 void MetalRenderer::setSolidBackdrop(bool darkMode) {
+    if (!impl_->device) return;
     auto& shared = sharedMetalState();
     id<MTLTexture> target = darkMode ? shared.solidDarkWidgetTex : shared.solidLightWidgetTex;
     if (!target) return;
@@ -898,7 +901,7 @@ void MetalRenderer::setSolidBackdrop(bool darkMode) {
 
 void MetalRenderer::setBackdropPixels(const void* rgbaPixels, int width, int height, size_t bytesPerRow,
                                       float viewportW, float viewportH, float backdropPtH, bool darkMode) {
-    if (impl_->pixelW < 2 || impl_->pixelH < 2) return;
+    if (!impl_->device || impl_->pixelW < 2 || impl_->pixelH < 2) return;
     if (impl_->solidBackdrop) {
         impl_->sceneTex = nil;
         impl_->solidBackdrop = false;

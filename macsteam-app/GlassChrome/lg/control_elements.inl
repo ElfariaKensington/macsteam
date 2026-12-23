@@ -70,6 +70,7 @@ struct GlassInteractionState {
     bool hovered = false;
     bool pressed = false;
     bool ticked = false;
+    bool reducedMotion = false;
     Vec2 pressOrigin{};
     Vec2 pointer{};
     std::optional<Vec2> shinePoint;
@@ -130,14 +131,15 @@ struct GlassInteractionState {
         return {clampf(1.0f + ax - ay * 0.5f, 0.94f, 1.07f),
                 clampf(1.0f + ay - ax * 0.5f, 0.94f, 1.07f)};
     }
-    void step(float dt, bool enabled, bool reducedMotion = false,
+    void step(float dt, bool enabled, bool reduceMotion = false,
               float pressScale = 0.955f, float hoverScale = 1.015f) {
         ticked = true;
+        reducedMotion = reduceMotion;
         bool effHover = enabled && hovered;
         bool effPress = enabled && captured;
         hoverSpring.target = effHover ? 1.0f : 0.0f;
         pressSpring.target = effPress ? 1.0f : 0.0f;
-        if (reducedMotion) {
+        if (reduceMotion) {
             hoverSpring.snap(hoverSpring.target);
             pressSpring.snap(pressSpring.target);
             scaleSpring.snap(1.0f);
@@ -176,14 +178,29 @@ struct GlassInteractionState {
         if (!active || !motion) return {1.0f, 1.0f};
         return ticked ? stretchSpring.value() : targetStretch();
     }
-    bool moving() const {
-        if (!ticked) return false;
-        auto sp = [](const Spring1D& s) {
-            return std::abs(s.value - s.target) > 0.002f || std::abs(s.velocity) > 0.02f;
+    bool moving(bool enabled = true, bool nativeCapsule = false,
+                float pressScale = 0.955f, float hoverScale = 1.015f) const {
+        if (reducedMotion) return false;
+        auto diff = [](float val, float vel, float target) {
+            return std::abs(val - target) > 0.002f || std::abs(vel) > 0.02f;
         };
-        return sp(hoverSpring) || sp(pressSpring) || sp(scaleSpring) ||
-               sp(offsetSpring.x) || sp(offsetSpring.y) ||
-               sp(stretchSpring.x) || sp(stretchSpring.y);
+        const Vec2 offT = enabled ? targetOffset() : Vec2{0.0f, 0.0f};
+        const Vec2 strT = enabled ? targetStretch() : Vec2{1.0f, 1.0f};
+        if (diff(offsetSpring.x.value, offsetSpring.x.velocity, offT.x) ||
+            diff(offsetSpring.y.value, offsetSpring.y.velocity, offT.y) ||
+            diff(stretchSpring.x.value, stretchSpring.x.velocity, strT.x) ||
+            diff(stretchSpring.y.value, stretchSpring.y.velocity, strT.y)) {
+            return true;
+        }
+        if (nativeCapsule) return false;
+        const bool effHover = enabled && hovered;
+        const bool effPress = enabled && captured;
+        const float hovT = effHover ? 1.0f : 0.0f;
+        const float prsT = effPress ? 1.0f : 0.0f;
+        const float sclT = effPress ? pressScale : (effHover ? hoverScale : 1.0f);
+        return diff(hoverSpring.value, hoverSpring.velocity, hovT) ||
+               diff(pressSpring.value, pressSpring.velocity, prsT) ||
+               diff(scaleSpring.value, scaleSpring.velocity, sclT);
     }
 };
 
@@ -279,15 +296,7 @@ class GlassButton {
     bool moving() const {
         if (continuous && state_.pressed) return true;
         if (!interactiveMotion) return false;
-        if (nativeGlassCapsule) {
-            if (!interaction_.ticked) return false;
-            auto sp = [](const Spring1D& s) {
-                return std::abs(s.value - s.target) > 0.002f || std::abs(s.velocity) > 0.02f;
-            };
-            return sp(interaction_.offsetSpring.x) || sp(interaction_.offsetSpring.y) ||
-                   sp(interaction_.stretchSpring.x) || sp(interaction_.stretchSpring.y);
-        }
-        return interaction_.moving();
+        return interaction_.moving(state_.enabled, nativeGlassCapsule);
     }
     void tick(float seconds, bool reducedMotion = false) {
         interaction_.hovered = state_.hovered;
