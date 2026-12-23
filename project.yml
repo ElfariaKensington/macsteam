@@ -5,6 +5,8 @@ options:
     macOS: "13.0"
   createIntermediateGroups: true
 packages:
+  GlassChrome:
+    path: macsteam-app/GlassChrome
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
     from: "2.9.6"
@@ -27,6 +29,7 @@ targets:
       - path: macsteam-app/Sources/MacsteamApp
     dependencies:
       - target: macsteam-dylib
+      - package: GlassChrome
       - package: Sparkle
     info:
       path: macsteam-app/Info.plist

@@ -33,9 +33,9 @@ final class ImportViewController: NSViewController {
 
     // Hidden until a batch loads; the drop well already prompts.
     private var reviewCaption: NSTextField!
-    private let clearButton = NSButton()
-    private let sizeButton = NSButton()
-    private let sizePopover = NSPopover()
+    private let clearButton = GlassButton()
+    private let sizeButton = GlassButton()
+    private let sizePopover = GlassPopover()
     private let headerDivider = NSBox()
     private var reviewCard: PaneDropView!
 
@@ -98,9 +98,10 @@ final class ImportViewController: NSViewController {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 530, height: 428))
         let title = NSTextField(labelWithString: "Import Apps")
         title.font = .systemFont(ofSize: 16, weight: .semibold)
-        let close = NSButton(image: NSImage(systemSymbolName: "xmark.circle.fill",
+        let close = GlassButton(image: NSImage(systemSymbolName: "xmark.circle.fill",
                                             accessibilityDescription: "Close Import Apps")!,
                              target: self, action: #selector(cancelOperation(_:)))
+        close.symbolName = "xmark"
         close.isBordered = false
         close.contentTintColor = .secondaryLabelColor
         close.symbolConfiguration = .init(pointSize: 18, weight: .medium)
@@ -139,6 +140,7 @@ final class ImportViewController: NSViewController {
         clearButton.target = self
         clearButton.action = #selector(clearReview)
 
+        sizeButton.symbolName = "slider.horizontal.3"
         sizeButton.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: "Review row size")
         sizeButton.imagePosition = .imageOnly
         sizeButton.isBordered = false
@@ -155,7 +157,6 @@ final class ImportViewController: NSViewController {
             sizeBar.centerYAnchor.constraint(equalTo: sizeController.view.centerYAnchor),
         ])
         sizePopover.contentViewController = sizeController
-        sizePopover.behavior = .transient
 
         let scroll = makeScrollView()
         scroll.automaticallyAdjustsContentInsets = false

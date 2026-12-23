@@ -1,287 +1,607 @@
-// The source-list sidebar. Its selection drives the detail pane.
-
 import AppKit
-import Combine
+import GlassChrome
+import QuartzCore
 
-final class SidebarViewController: NSViewController {
-    private let onSelect: (MainViewController.Item) -> Void
-    private var updateSubscription: AnyCancellable?
-    private var outline: NSOutlineView!
-
-    var showingArtwork = false {
-        didSet { if oldValue != showingArtwork, isViewLoaded { updateSelection() } }
+// One transparent Metal layer. Text editing, accessibility, menus and controller
+// actions stay with the host. The renderer never takes a screenshot of the desktop.
+final class GlassChromeView: NSView {
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    private let metal = CAMetalLayer()
+    private final class Renderer {
+        let handle: OpaquePointer?
+        init(_ layer: CAMetalLayer) { handle = msCreate(Unmanaged.passUnretained(layer).toOpaque()) }
+        deinit { msDestroy(handle) }
     }
-    private let count = NSTextField(labelWithString: "")
-    var appCount = 0 {
-        didSet { count.stringValue = String(appCount) }
+    private lazy var owner = Renderer(metal)
+    private var renderer: OpaquePointer? { owner.handle }
+    private var metrics = MSLayout()
+    private var tracking: NSTrackingArea?
+    private var scheduled = false
+    private var clockLink: ((Bool) -> Void)?
+    private var setClockRate: ((Bool) -> Void)?
+    @available(macOS 14, *)
+    private final class FrameTarget: NSObject {
+        weak var view: GlassChromeView?
+        @MainActor @objc func tick(_ link: CADisplayLink) {
+            guard let view else { link.invalidate(); return }
+            view.paint()
+        }
     }
+    private var lastTime = CACurrentMediaTime()
+    private var lastSyncPaint: CFTimeInterval = 0
+    private var scrollBoostUntil: CFTimeInterval = 0
+    private var resizeOrigin: (CGFloat, CGFloat)?
+    private var pressed: Int?
+    private var requestedWidth: CGFloat = 204
+    private var collapsed = false
+    private var panelProgress: CGFloat = 1
+    private var panelFrom: CGFloat = 1
+    private var panelStart: CFTimeInterval = 0
+    private var sidebarAnimating = false
+    var isSidebarAnimating: Bool { sidebarAnimating }
+    var sidebarWidth: CGFloat { panelProgress * requestedWidth }
+    private lazy var icon = NSApp.applicationIconImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    private let version = UpdaterManager.shared.currentVersion
+    var appCount = 0 { didSet { refresh() } }
+    var showingArtwork = false { didSet { refresh() } }
+    var onSelect: (MainViewController.Item) -> Void = { _ in }
+    var onResize: () -> Void = {}
+    var onSidebarToggle: (CGFloat) -> Void = { _ in }
+    var onToggleTheme: () -> Void = {}
+    var onTab: (Int) -> Void = { _ in }
+    var onProvider: (Int) -> Void = { _ in }
+    var onImport: () -> Void = {}
+    let importAnchor = NSView()
+    private weak var field: NSSearchField?
+    private var page = 1
+    private var store = false
+    private var reveal: CGFloat = 0
+    private var revealStart: CGFloat = 0
+    private var transitionTime: CFTimeInterval = 0
+    private var provider = 1
+    private weak var header: GalleryHeader?
 
-    private var leafRowHeight: CGFloat {
-        max(32, ceil(Typography.body.ascender - Typography.body.descender) + 12)
-    }
-    private var groupRowHeight: CGFloat {
-        max(22, ceil(Typography.columnHeader.ascender - Typography.columnHeader.descender) + 8)
-    }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        metal.isOpaque = false
+        metal.framebufferOnly = false
+        wantsLayer = true
+        layer = metal
+        focusRingType = .none
 
-    private enum Row {
-        case group(String)
-        case leaf(title: String, symbol: String, item: MainViewController.Item)
-    }
-
-    private let rows: [Row] = [
-        .group("Library"),
-        .leaf(title: "Apps", symbol: ConfigViewController.Section.apps.symbol,
-              item: .config(.apps)),
-        .group("macSteam"),
-        .leaf(title: "Steam", symbol: "wrench.and.screwdriver", item: .steam),
-        .leaf(title: "Settings", symbol: ConfigViewController.Section.settings.symbol,
-              item: .config(.settings)),
-    ]
-
-    init(onSelect: @escaping (MainViewController.Item) -> Void) {
-        self.onSelect = onSelect
-        super.init(nibName: nil, bundle: nil)
+        importAnchor.setAccessibilityElement(false)
+        addSubview(importAnchor)
+        let center = NotificationCenter.default
+        for name in [NSWindow.didResignKeyNotification, NSWindow.didBecomeKeyNotification,
+                     NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
+                     NSView.boundsDidChangeNotification, Self.artChanged, Self.posterChanged] {
+            center.addObserver(self, selector: #selector(changed), name: name, object: nil)
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    override func loadView() {
-        let scroll = makeScrollView()
-
-        outline = NSOutlineView()
-        outline.headerView = nil
-        outline.rowSizeStyle = .medium
-        outline.floatsGroupRows = false
-        outline.style = .sourceList
-        outline.selectionHighlightStyle = .none
-        outline.intercellSpacing = NSSize(width: 0, height: 2)
-        count.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        count.alignment = .right
-        count.translatesAutoresizingMaskIntoConstraints = false
-        count.setContentHuggingPriority(.required, for: .horizontal)
-        count.setContentCompressionResistancePriority(.required, for: .horizontal)
-        outline.backgroundColor = .clear
-
-        let col = NSTableColumn(identifier: .init("main"))
-        col.resizingMask = .autoresizingMask
-        outline.addTableColumn(col)
-        outline.outlineTableColumn = col
-        outline.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-
-        outline.dataSource = self
-        outline.delegate = self
-        scroll.documentView = outline
-
-        let root = NSView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.automaticallyAdjustsContentInsets = false
-        let icon = NSImageView(image: NSApp.applicationIconImage)
-        icon.imageScaling = .scaleProportionallyUpOrDown
-        let version = UpdaterManager.shared.currentVersion
-        let brand = NSTextField(labelWithString: "macSteam")
-        brand.font = .systemFont(ofSize: 13, weight: .semibold)
-        let value = NSTextField(labelWithString: version)
-        value.font = .systemFont(ofSize: 11)
-        value.textColor = .secondaryLabelColor
-        let labels = NSStackView(views: [brand, value])
-        labels.orientation = .vertical
-        labels.alignment = .leading
-        labels.spacing = 2
-        let update = NSButton(image: NSImage(systemSymbolName: "arrow.triangle.2.circlepath",
-                                            accessibilityDescription: nil)!,
-                              target: self, action: #selector(checkForUpdates))
-        update.isBordered = false
-        update.contentTintColor = .secondaryLabelColor
-        updateSubscription = UpdaterManager.shared.$canCheckForUpdates.sink { [weak update] ready in
-            update?.isEnabled = ready
-            let label = ready ? "Check for macSteam Updates…" : "macSteam update in progress"
-            update?.toolTip = label
-            update?.setAccessibilityLabel(label)
-        }
-        let footer = NSStackView(views: [icon, labels, NSView(), update])
-        footer.alignment = .centerY
-        footer.translatesAutoresizingMaskIntoConstraints = false
-        let divider = NSBox()
-        divider.boxType = .separator
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        [scroll, footer, divider].forEach { root.addSubview($0) }
-        NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 5),
-            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: divider.topAnchor, constant: -8),
-            divider.heightAnchor.constraint(equalToConstant: 1),
-            divider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            divider.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            divider.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -12),
-            icon.widthAnchor.constraint(equalToConstant: 38),
-            icon.heightAnchor.constraint(equalToConstant: 38),
-            update.widthAnchor.constraint(equalToConstant: 28),
-            update.heightAnchor.constraint(equalToConstant: 28),
-            footer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            footer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16)
-        ])
-        view = root
-        outline.reloadData()
-    }
-
-    @objc private func checkForUpdates() {
-        UpdaterManager.shared.checkForUpdates()
-    }
-
-    private func updateSelection() {
-        for row in 0..<outline.numberOfRows {
-            guard let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? NavigationCell else { continue }
-            let background = outline.rowView(atRow: row, makeIfNecessary: false) as? NavigationRow
-            background?.needsDisplay = true
-            cell.update(selected: row == outline.selectedRow, onArtwork: showingArtwork)
-            if count.superview === cell {
-                count.textColor = row == outline.selectedRow ? SidebarSelection.ink : .secondaryLabelColor
+    weak var posterGallery: LibraryGallery?
+    weak var storeBackdrop: StoreViewController?
+    weak var toolbarFade: CAGradientLayer?
+    private var backdrop: CGContext?
+    private var lastInk: Int32 = -1
+    private var dirtyBackdrop = true
+    private var isPainting = false
+    static let posterChanged = Notification.Name("MacsteamPosterChanged")
+    static let artChanged = Notification.Name("MacsteamGalleryArtChanged")
+    @objc private func changed(_ note: Notification) {
+        guard let window else { return }
+        var syncNow = false
+        if let poster = note.object as? LibraryArtwork, poster.window === window {
+            guard convert(poster.bounds,from:poster).minY < 96 else { return }
+        } else if let header = note.object as? GalleryHeader, header.window === window {
+            self.header = header
+            if sidebarAnimating { return }
+            syncNow = true
+        } else if let clip = note.object as? NSClipView, clip.window === window {
+            guard header?.isDescendant(of: clip) == true else { return }
+            if sidebarAnimating { return }
+            syncNow = true
+        } else if let target = note.object as? NSWindow, target === window {
+            if !window.isKeyWindow { cancelOperation(nil) }
+        } else { return }
+        dirtyBackdrop = true
+        if syncNow {
+            let now = CACurrentMediaTime()
+            scrollBoostUntil = now + 0.14
+            if !isPainting && bounds.width > 0 && now - lastSyncPaint >= (1.0 / 125.0) {
+                paint(immediate: true)
+            } else {
+                setClockRate?(true)
+                refresh()
             }
+        } else {
+            refresh()
         }
-        outline.needsDisplay = true
+    }
+    func toggleSidebar() {
+        panelFrom = panelProgress
+        panelStart = CACurrentMediaTime()
+        collapsed.toggle()
+        sidebarAnimating = true
+        onSidebarToggle(collapsed ? 0 : requestedWidth)
+        refresh()
+    }
+    private var lastFadeKey = -1
+    private func updateToolbarFadeTone(dark: Bool, overHero: Bool) {
+        guard let fade = toolbarFade else { return }
+        let key = (dark ? 2 : 0) | (overHero ? 1 : 0)
+        guard key != lastFadeKey else { return }
+        lastFadeKey = key
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if dark {
+            let base = NSColor(srgbRed: 0.05, green: 0.05, blue: 0.07, alpha: 1)
+            fade.colors = [
+                base.withAlphaComponent(0.72).cgColor,
+                base.withAlphaComponent(0.44).cgColor,
+                base.withAlphaComponent(0.14).cgColor,
+                base.withAlphaComponent(0).cgColor,
+            ]
+        } else if overHero {
+            let base = NSColor.black
+            fade.colors = [
+                base.withAlphaComponent(0.56).cgColor,
+                base.withAlphaComponent(0.30).cgColor,
+                base.withAlphaComponent(0.08).cgColor,
+                base.withAlphaComponent(0).cgColor,
+            ]
+        } else {
+            fade.colors = [
+                NSColor.white.withAlphaComponent(0.74).cgColor,
+                NSColor.white.withAlphaComponent(0.44).cgColor,
+                NSColor.white.withAlphaComponent(0.14).cgColor,
+                NSColor.white.withAlphaComponent(0).cgColor,
+            ]
+        }
+        CATransaction.commit()
+        dirtyBackdrop = true
     }
 
+    func invalidateBackdrop() {
+        lastFadeKey = -1
+        dirtyBackdrop = true
+        lastInk = -1
+        refresh()
+    }
     func select(_ item: MainViewController.Item) {
-        for (i, row) in rows.enumerated() {
-            if case .leaf(_, _, let it) = row, it == item {
-                let outlineRow = outline.row(forItem: i)
-                guard outlineRow >= 0 else { return }
-                outline.selectRowIndexes(IndexSet(integer: outlineRow), byExtendingSelection: false)
-                outline.scrollRowToVisible(outlineRow)
-                return
+        switch item {
+        case .steam: page = 4
+        case .config(.settings): page = 5
+        case .config(.apps): page = 1
+        }
+        onSelect(item)
+        refresh()
+    }
+    func configure(search: NSSearchField?, store: Bool, provider: Int) {
+        if self.store != store {
+            revealStart = reveal
+            transitionTime = CACurrentMediaTime()
+            dirtyBackdrop = true
+        }
+        if self.provider != provider {
+            dirtyBackdrop = true
+        }
+        self.store = store
+        self.provider = provider
+        if field !== search {
+            lastInk = -1
+            NotificationCenter.default.removeObserver(self, name:NSControl.textDidChangeNotification, object:field)
+            field?.removeFromSuperview()
+            field = search
+            if let search {
+                (search.cell as? NSSearchFieldCell)?.searchButtonCell = nil
+                search.isBordered = false
+                search.isBezeled = false
+                search.drawsBackground = false
+                search.focusRingType = .none
+                search.translatesAutoresizingMaskIntoConstraints = true
+                search.controlSize = .regular
+                search.font = .systemFont(ofSize: 14)
+                search.alignment = .left
+                search.placeholderString = ""
+                NotificationCenter.default.addObserver(self, selector:#selector(searchChanged),
+                    name:NSControl.textDidChangeNotification, object:search)
+                search.maximumNumberOfLines = 1
+                search.lineBreakMode = .byTruncatingTail
+                addSubview(search)
             }
         }
+        needsLayout = true
+        refresh()
     }
-}
-
-// MARK: - Source list data source / delegate
-
-extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate {
-    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
-        item == nil ? rows.count : 0
+    private var lastLayoutSize: NSSize = .zero
+    override func layout() {
+        super.layout()
+        positionControls()
+        if bounds.size != lastLayoutSize {
+            lastLayoutSize = bounds.size
+            dirtyBackdrop = true
+        }
+        refresh()
     }
-
-    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
-        index
+    private func positionControls() {
+        let w = bounds.width
+        let add = 134 + (requestedWidth + 8 - 134) * panelProgress
+        let toggle = 92 + (requestedWidth - 144) * panelProgress
+        metrics.toggleX = Float(toggle)
+        metrics.themeX = Float(toggle - 38)
+        metrics.panelWidth = Float(requestedWidth)
+        metrics.reveal = Float(reveal)
+        // Keep the first group stationary while the provider slides in.
+        let group = min(146, max(126, floor((w - add - 224) / 2)))
+        let tabs = max(add + 44, min((w + sidebarWidth - group) / 2, w - 2 * group - 212))
+        metrics.groupWidth = Float(group)
+        let search = max(tabs + (group + 10) * (1 + reveal), w - 16 - min(324, w * 0.285))
+        metrics.addX = Float(add)
+        metrics.tabsX = Float(tabs)
+        metrics.sourceX = Float(tabs + group + 10)
+        metrics.searchX = Float(search)
+        importAnchor.frame = NSRect(x: add, y: 16, width: 36, height: 36)
+        if let field {
+            let h = ceil(field.cell?.cellSize.height ?? 20)
+            let rect = NSRect(x: search + 33, y: round(34 - h / 2), width: max(48, w - search - 57), height: h)
+            if field.frame != rect { field.frame = rect }
+        }
     }
-
-    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { false }
-
-    func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool {
-        guard let i = item as? Int, case .group = rows[i] else { return false }
-        return true
-    }
-
-    func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
-        guard let i = item as? Int else { return false }
-        if case .group = rows[i] { return false }
-        return true
-    }
-
-    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
-        guard let i = item as? Int else { return nil }
-        switch rows[i] {
-        case .group(let title):
-            let cell = NSTableCellView()
-            let label = NSTextField(labelWithString: title)
-            label.font = .systemFont(ofSize: 11.5, weight: .semibold)
-            label.textColor = .secondaryLabelColor
-            label.translatesAutoresizingMaskIntoConstraints = false
-            cell.addSubview(label)
-            NSLayoutConstraint.activate([
-                label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
-                label.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -2),
-            ])
-            return cell
-
-        case .leaf(let title, let symbol, let destination):
-            let cell = NavigationCell()
-            let img = cell.icon
-            img.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            img.symbolConfiguration = .init(pointSize: 14, weight: .regular)
-            img.translatesAutoresizingMaskIntoConstraints = false
-            let label = cell.title
-            label.stringValue = title
-            label.lineBreakMode = .byTruncatingTail
-            label.translatesAutoresizingMaskIntoConstraints = false
-            cell.addSubview(img)
-            cell.addSubview(label)
-            let selected = outlineView.row(forItem: item) == outlineView.selectedRow
-            cell.update(selected: selected, onArtwork: showingArtwork)
-            let showCount = destination == .config(.apps)
-            if showCount {
-                cell.addSubview(count)
-                count.textColor = selected ? SidebarSelection.ink : .secondaryLabelColor
-                count.centerYAnchor.constraint(equalTo: cell.centerYAnchor).isActive = true
-                count.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12).isActive = true
+    private var fieldMonitor: Any?
+    private var fieldTimer: Timer?
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        invalidateClock?()
+        invalidateClock = nil
+        clockLink = nil
+        setClockRate = nil
+        scheduled = false
+        if let fieldMonitor { NSEvent.removeMonitor(fieldMonitor); self.fieldMonitor = nil }
+        fieldTimer?.invalidate()
+        guard window != nil else { return }
+        if #available(macOS 14, *) {
+            let target = FrameTarget()
+            target.view = self
+            let link = displayLink(target:target,selector:#selector(FrameTarget.tick(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            link.isPaused = true
+            link.add(to:.main,forMode:.common)
+            var currentHigh = false
+            clockLink = { active in
+                if link.isPaused == active { link.isPaused = !active }
             }
-            NSLayoutConstraint.activate([
-                img.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
-                img.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                img.widthAnchor.constraint(equalToConstant: 20),
-                label.leadingAnchor.constraint(equalTo: img.trailingAnchor, constant: 6),
-                label.trailingAnchor.constraint(equalTo: showCount ? count.leadingAnchor : cell.trailingAnchor, constant: -6),
-                label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-            ])
-            return cell
+            setClockRate = { high in
+                guard currentHigh != high else { return }
+                currentHigh = high
+                link.preferredFrameRateRange = high
+                    ? CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+                    : CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            }
+            // Invalidate link cleanly when removed from window via separate cleanup.
+            invalidateClock = { link.invalidate() }
+        }
+        // The native field editor owns selection. Keep the library informed
+        // even while AppKit runs its nested mouse-tracking loop.
+        fieldMonitor = NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown]) { [weak self] event in
+            guard let self, let window = self.window, event.window === window,
+                  let field = self.field, field.frame.contains(self.convert(event.locationInWindow,from:nil)),
+                  self.superview?.subviews.last === self else { return event }
+            self.beginFieldTracking(event)
+            return event
+        }
+        refresh()
+    }
+    private func beginFieldTracking(_ event: NSEvent) {
+        fieldTimer?.invalidate()
+        let p = convert(event.locationInWindow,from:nil)
+        _ = msInput(renderer,1,Float(p.x),Float(p.y))
+        refresh()
+        let timer = Timer(timeInterval:1.0/90,repeats:true) { [weak self] timer in
+            let tracking = MainActor.assumeIsolated {
+                guard let self, let window = self.window, window.isKeyWindow else { return false }
+                let p = self.convert(window.mouseLocationOutsideOfEventStream,from:nil)
+                let down = NSEvent.pressedMouseButtons & 1 != 0
+                _ = msInput(self.renderer,down ? 0 : 2,Float(p.x),Float(p.y))
+                if self.clockLink == nil && RunLoop.current.currentMode == .eventTracking { self.paint(tracking:true) }
+                else { self.refresh() }
+                return down
+            }
+            if !tracking { timer.invalidate() }
+        }
+        fieldTimer = timer
+        RunLoop.main.add(timer,forMode:.common)
+    }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); dirtyBackdrop = true; refresh() }
+    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); dirtyBackdrop = true; refresh() }
+    func heroInput(_ event: NSEvent, type: Int32) -> Int32 {
+        let p = convert(event.locationInWindow, from: nil)
+        let result = msInput(renderer, type, Float(p.x), Float(p.y))
+        refresh()
+        return result
+    }
+    @objc private func searchChanged(_ note: Notification) { refresh() }
+    private var invalidateClock: (() -> Void)?
+    private func refresh() {
+        guard window != nil else { return }
+        // With CADisplayLink, unpausing is idempotent and cannot deadlock.
+        if let clockLink {
+            clockLink(true)
+            return
+        }
+        guard !scheduled else { return }
+        scheduled = true
+        DispatchQueue.main.async { [weak self] in self?.paint() }
+    }
+    static func providerProgress(elapsed: TimeInterval, reduceMotion: Bool) -> CGFloat {
+        if reduceMotion { return 1 }
+        return 1 - pow(1 - min(1, max(0, elapsed / 0.38)), 3)
+    }
+    private func drawToolbarFadeGradient(in context: CGContext, crop: NSRect, fade: CAGradientLayer) {
+        guard let colors = fade.colors as? [CGColor], !colors.isEmpty else { return }
+        let locations: [CGFloat] = (fade.locations?.map { CGFloat(truncating: $0) }) ?? [0, 0.45, 0.75, 1]
+        guard let space = context.colorSpace,
+              let gradient = CGGradient(colorsSpace: space, colors: colors as CFArray, locations: locations) else { return }
+        let fadeH = fade.bounds.height > 0 ? fade.bounds.height : 116
+        context.drawLinearGradient(gradient,
+                                   start: CGPoint(x: crop.midX, y: crop.height),
+                                   end: CGPoint(x: crop.midX, y: crop.height - fadeH),
+                                   options: [])
+    }
+
+    private func paint(tracking: Bool = false, immediate: Bool = false) {
+        guard !isPainting else { return }
+        isPainting = true
+        defer { isPainting = false }
+        if !tracking { scheduled = false }
+        guard let window, bounds.width > 0 else {
+            clockLink?(false)
+            return
+        }
+        let now = CACurrentMediaTime()
+        lastSyncPaint = now
+        let dt = min(0.033, max(0, now - lastTime))
+        lastTime = now
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let targetPanel: CGFloat = collapsed ? 0 : 1
+        let progress = reduce ? 1 : min(1, max(0, (now - panelStart) / 0.30))
+        let eased = 1 - pow(1 - progress, 3.2)
+        let next = progress >= 1 ? targetPanel : (panelFrom + (targetPanel - panelFrom) * eased)
+        let wasAnimating = sidebarAnimating
+        sidebarAnimating = progress < 1 && abs(next - targetPanel) > 0.0005
+        if panelProgress != next || wasAnimating != sidebarAnimating {
+            panelProgress = sidebarAnimating ? next : targetPanel
+            onResize()
+            if wasAnimating && !sidebarAnimating {
+                dirtyBackdrop = true
+            }
+        }
+        let fraction = Self.providerProgress(elapsed: now - transitionTime, reduceMotion: reduce)
+        reveal = revealStart + ((store ? 1 : 0) - revealStart) * fraction
+        positionControls()
+        let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue
+        metrics.accentR = Float(accent.redComponent)
+        metrics.accentG = Float(accent.greenComponent)
+        metrics.accentB = Float(accent.blueComponent)
+        metrics.width = Float(bounds.width)
+        metrics.height = Float(bounds.height)
+        metal.contentsScale = window.backingScaleFactor
+        metrics.scale = Float(metal.contentsScale)
+        metrics.sidebar = Float(sidebarWidth)
+        metrics.page = Int32(page)
+        metrics.apps = page == 1 ? 1 : 0
+        metrics.active = window.isKeyWindow ? 1 : 0
+        metrics.fullscreen = window.styleMask.contains(.fullScreen) ? 1 : 0
+        metrics.dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? 1 : 0
+        metrics.store = store ? 1 : 0
+        metrics.provider = Int32(provider)
+        metrics.count = Int32(appCount)
+        metrics.reduceMotion = reduce ? 1 : 0
+        var dissolving = false
+        metrics.heroH = 0
+        if page == 1, let header, header.window === window, header.showsHero {
+            metrics.heroY = Float(convert(.zero as NSPoint, from: header).y)
+            metrics.heroH = Float(header.heroHeight)
+            metrics.arrows = header.visibleArrows ? 1 : 0
+            metrics.shortcuts = header.visibleShortcuts
+            dissolving = header.updateDissolve(at:now) > 0
+        }
+        updateToolbarFadeTone(dark: metrics.dark != 0, overHero: metrics.heroH > 0 && metrics.heroY + metrics.heroH > 52)
+        // Reuse the RGBA backing store in quantized height buckets so hero scrolling
+        // never reallocates CGBitmapContext on every single pixel.
+        var changed: CGContext?
+        if page != 1 {
+            backdrop = nil
+            metrics.backdropH = 0
+        } else if dirtyBackdrop || backdrop == nil || dissolving {
+            let rawHeight = min(bounds.height, max(76, ceil(CGFloat(metrics.heroY + metrics.heroH)) + 8))
+            let height = rawHeight <= 80 ? 80 : min(bounds.height, ceil(rawHeight / 64) * 64)
+            let sampleScale: CGFloat = window.backingScaleFactor > 1 ? 1.5 : 1.0
+            let w = max(2, Int((bounds.width * sampleScale).rounded()))
+            let h = max(2, Int((height * sampleScale).rounded()))
+            let crop = NSRect(x: 0, y: 0, width: CGFloat(w) / sampleScale, height: CGFloat(h) / sampleScale)
+            metrics.backdropH = Float(crop.height)
+            if let content = superview?.subviews.first, content !== self, let layer = content.layer {
+                if backdrop?.width != w || backdrop?.height != h {
+                    backdrop = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+                }
+                if let context = backdrop {
+                    let region = content.convert(crop, from: self)
+                    context.saveGState()
+                    context.scaleBy(x: sampleScale, y: sampleScale)
+                    var bgColor = NSColor.textBackgroundColor.cgColor
+                    effectiveAppearance.performAsCurrentDrawingAppearance {
+                        bgColor = NSColor.textBackgroundColor.cgColor
+                    }
+                    context.setFillColor(bgColor)
+                    context.fill(crop)
+                    if let fade = toolbarFade, !fade.isHidden,
+                       (posterGallery?.drawToolbarBackdrop(in: context, chrome: self, crop: crop, scale: sampleScale) == true ||
+                        storeBackdrop?.drawToolbarBackdrop(in: context, chrome: self, crop: crop, scale: sampleScale) == true) {
+                        drawToolbarFadeGradient(in: context, crop: crop, fade: fade)
+                    } else {
+                        context.saveGState()
+                        context.translateBy(x: -region.minX, y: -region.minY)
+                        layer.render(in: context)
+                        context.restoreGState()
+                        if let fade = toolbarFade, !fade.isHidden {
+                            drawToolbarFadeGradient(in: context, crop: crop, fade: fade)
+                        }
+                    }
+                    context.restoreGState()
+                    changed = context
+                }
+            }
+            dirtyBackdrop = dissolving
+        }
+        metrics.showHint = (field?.currentEditor()?.string ?? field?.stringValue ?? "").isEmpty ? 1 : 0
+        msDraw(renderer, metrics, changed, icon, version, Float(dt))
+        let ink = msSearchInk(renderer)
+        if let field, lastInk != ink || field.appearance == nil {
+            lastInk = ink
+            let light = ink & 1 != 0
+            let color:NSColor = light ? .white : .black
+            field.appearance = NSAppearance(named: light ? .darkAqua : .aqua)
+            field.textColor = color
+            if let editor = field.currentEditor() as? NSTextView {
+                editor.textColor = color
+                editor.insertionPointColor = color
+            }
+        }
+        if tracking { return }
+        let scrolling = now < scrollBoostUntil
+        let keepRunning = dissolving || dirtyBackdrop || msMoving(renderer) != 0 || fraction < 1 || sidebarAnimating
+        setClockRate?(sidebarAnimating || fraction < 1 || scrolling)
+        if keepRunning {
+            if let clockLink {
+                clockLink(true)
+            } else if !scheduled {
+                scheduled = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.008) { [weak self] in self?.paint() }
+            }
+        } else {
+            clockLink?(false)
         }
     }
-
-    func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
-        guard let i = item as? Int, case .group = rows[i] else {
-            return leafRowHeight
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard tracking == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        tracking = area
+        addTrackingArea(area)
+    }
+    private func control(_ p: NSPoint) -> Int {
+        if (16...52).contains(p.y) {
+            if !collapsed && sidebarWidth > 96 {
+                let theme = CGFloat(metrics.themeX)
+                if (theme...theme+32).contains(p.x) { return 9 }
+            }
+            let toggle = CGFloat(metrics.toggleX)
+            if (toggle...toggle+34).contains(p.x) { return 1 }
+            if page == 1 {
+                if importAnchor.frame.contains(p) { return 2 }
+                let tx = p.x - CGFloat(metrics.tabsX)
+                let width = CGFloat(metrics.groupWidth)
+                if (0..<width).contains(tx) { return tx < width / 2 ? 3 : 4 }
+                let sx = p.x - CGFloat(metrics.sourceX)
+                if store && (0..<width).contains(sx) { return sx < width / 2 ? 5 : 6 }
+                if p.x >= CGFloat(metrics.searchX) { return 7 }
+            }
         }
-        return groupRowHeight + (i == 0 ? 0 : 12)
+        if !collapsed && abs(p.x - sidebarWidth + 34) < 16 && abs(bounds.height - p.y - 44) < 16 { return 8 }
+        return 0
     }
-
-    func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
-        let row = NavigationRow()
-        return row
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let p = convert(point, from: superview)
+        guard bounds.contains(p) else { return nil }
+        if let field, field.frame.contains(p) { return field }
+        return p.y < 52 || (!collapsed && p.x <= sidebarWidth + 3) ? self : nil
     }
-
-    func outlineViewSelectionDidChange(_ notification: Notification) {
-        let sel = outline.selectedRow
-        guard sel >= 0, let i = outline.item(atRow: sel) as? Int else { return }
-        if case .leaf(_, _, let item) = rows[i] {
-            updateSelection()
-            onSelect(item)
+    @discardableResult private func send(_ event: NSEvent, type: Int32) -> NSPoint {
+        let p = convert(event.locationInWindow, from: nil)
+        let result = msInput(renderer, type, Float(p.x), Float(p.y))
+        switch result {
+        case 1: select(.config(.apps))
+        case 4: select(.steam)
+        case 5: select(.config(.settings))
+        case 20, 21: if store != (result == 21) { onTab(Int(result)-20) }
+        case 22, 23: if provider != Int(result)-22 { onProvider(Int(result)-22) }
+        case 10: window?.performClose(nil)
+        case 11: window?.miniaturize(nil)
+        case 12: event.modifierFlags.contains(.option) ? window?.zoom(nil) : window?.toggleFullScreen(nil)
+        default: break
+        }
+        if result != -2 || type != 0 || msMoving(renderer) != 0 {
+            refresh()
+        }
+        return p
+    }
+    private var trackingChrome = false
+    override func mouseMoved(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        let hero = CGFloat(metrics.heroY + metrics.heroH)
+        let inside = p.y < 52 || p.x < sidebarWidth ||
+            (metrics.heroH > 0 && p.x > bounds.width - 270 && (hero-62...hero-20).contains(p.y))
+        if inside || trackingChrome { send(e, type: 0) }
+        trackingChrome = inside
+    }
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 53: cancelOperation(nil)
+        case 125 where !collapsed, 126 where !collapsed:
+            let pages: [MainViewController.Item] = [.config(.apps), .steam, .config(.settings)]
+            let index = page == 1 ? 0 : page == 4 ? 1 : 2
+            select(pages[min(2, max(0, index + (event.keyCode == 125 ? 1 : -1)))])
+        default: super.keyDown(with: event)
         }
     }
-}
-
-// Opaque pairs keep the selected row legible over changing cover art.
-private enum SidebarSelection {
-    static let ink = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.52, green: 0.77, blue: 1, alpha: 1)
-            : NSColor(srgbRed: 0.02, green: 0.32, blue: 0.72, alpha: 1)
+    override func mouseExited(with e: NSEvent) { send(e, type: 0) }
+    override func mouseDown(with e: NSEvent) {
+        window?.makeFirstResponder(self)
+        let p = send(e, type: 1)
+        pressed = control(p)
+        if !collapsed && abs(p.x-sidebarWidth) <= 3 && p.y > 52 {
+            resizeOrigin = (p.x, requestedWidth)
+        } else if pressed == 0 && p.y < 52 && p.x > 86 {
+            cancelOperation(nil)
+            if e.clickCount == 2 { window?.zoom(nil) } else { window?.performDrag(with: e) }
+        }
     }
-    static let fill = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.10, green: 0.20, blue: 0.34, alpha: 1)
-            : NSColor(srgbRed: 0.85, green: 0.90, blue: 0.99, alpha: 1)
+    override func mouseDragged(with e: NSEvent) {
+        let p = send(e, type: 0)
+        if let (x, width) = resizeOrigin {
+            requestedWidth = min(240, max(204, width + p.x - x))
+            onResize()
+            needsLayout = true
+        }
     }
-}
-
-private final class NavigationCell: NSView {
-    let title = NSTextField(labelWithString: "")
-    let icon = NSImageView()
-
-    func update(selected: Bool, onArtwork: Bool) {
-        icon.contentTintColor = selected ? SidebarSelection.ink : (onArtwork ? .labelColor : .systemBlue)
-        title.font = .systemFont(ofSize: 14, weight: selected ? .semibold : .regular)
-        title.textColor = selected ? SidebarSelection.ink : .labelColor
+    override func mouseUp(with e: NSEvent) {
+        let p = send(e, type: 2)
+        defer { pressed = nil; resizeOrigin = nil }
+        guard let pressed, resizeOrigin == nil else { return }
+        let released = control(p)
+        guard released == pressed else { return }
+        switch pressed {
+        case 1:
+            toggleSidebar()
+        case 2: onImport()
+        case 7: window?.makeFirstResponder(field)
+        case 8: if UpdaterManager.shared.canCheckForUpdates { UpdaterManager.shared.checkForUpdates() }
+        case 9: onToggleTheme()
+        default: break
+        }
     }
-}
-
-private final class NavigationRow: NSTableRowView {
-    override var isSelected: Bool { didSet { needsDisplay = true } }
-    override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
-    override func drawBackground(in dirtyRect: NSRect) {
-        guard isSelected else { return }
-        let radius = bounds.height / 2
-        SidebarSelection.fill.setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 10, dy: 0), xRadius: radius, yRadius: radius).fill()
+    override func cancelOperation(_ sender: Any?) {
+        if let origin = resizeOrigin { requestedWidth = origin.1; onResize(); needsLayout = true }
+        fieldTimer?.invalidate()
+        resizeOrigin = nil
+        pressed = nil
+        _ = msInput(renderer, 3, -100, -100)
+        refresh()
     }
 }

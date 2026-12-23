@@ -9,19 +9,19 @@ final class ConfigViewController: NSViewController {
     private var detailContainer: NSView!
     private var currentSection: Section = .settings
 
-    var hideWhatsNewSwitch: NSSwitch!
-    private var hideCloudErrorsSwitch: NSSwitch!
+    var hideWhatsNewSwitch: GlassSwitch!
+    private var hideCloudErrorsSwitch: GlassSwitch!
     var onHubcapChanged: (() -> Void)?
     private var hubcapButton: NSButton?
     private var hubcapStatus: NSTextField?
     private var hubcapUsage: Task<Void, Never>?
     private var validatingHubcap = false
-    private var providerPopup: NSPopUpButton?
+    private var providerPopup: GlassPicker?
     private var luaToolsAccountLabel: NSTextField?
     private var luaToolsButton: NSButton?
     private var luaToolsBusy = false
     private var checkUpdateButton: NSButton?
-    private var autoUpdateSwitch: NSSwitch?
+    private var autoUpdateSwitch: GlassSwitch?
     private var updaterSub: AnyCancellable?
 
     private(set) lazy var appsCardList = buildAppsList()
@@ -111,13 +111,13 @@ final class ConfigViewController: NSViewController {
     }
 
     private func buildSettingsDetail() -> NSView {
-        hideWhatsNewSwitch = NSSwitch()
+        hideWhatsNewSwitch = GlassSwitch()
         hideWhatsNewSwitch.state = store.config.hideWhatsNew ? .on : .off
         hideWhatsNewSwitch.target = self
         hideWhatsNewSwitch.action = #selector(settingsChanged)
         hideWhatsNewSwitch.setAccessibilityLabel("Hide What's New shelf")
 
-        hideCloudErrorsSwitch = NSSwitch()
+        hideCloudErrorsSwitch = GlassSwitch()
         hideCloudErrorsSwitch.state = store.config.hideCloudErrors ? .on : .off
         hideCloudErrorsSwitch.target = self
         hideCloudErrorsSwitch.action = #selector(cloudErrorsChanged)
@@ -142,7 +142,7 @@ final class ConfigViewController: NSViewController {
         btn.isEnabled = updater.canCheckForUpdates
         checkUpdateButton = btn
 
-        let autoSwitch = NSSwitch()
+        let autoSwitch = GlassSwitch()
         autoSwitch.state = updater.automaticallyChecksForUpdates ? .on : .off
         autoSwitch.target = self
         autoSwitch.action = #selector(autoUpdateChanged)
@@ -164,7 +164,7 @@ final class ConfigViewController: NSViewController {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] can in self?.checkUpdateButton?.isEnabled = can }
 
-        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        let popup = GlassPicker(frame: .zero)
         popup.addItems(withTitles: LuaProvider.allCases.map(\.title))
         popup.selectItem(at: LuaProvider.allCases.firstIndex(of: LuaProvider.current) ?? 0)
         popup.target = self
@@ -465,7 +465,7 @@ private final class HubcapSettingsDialogController: NSObject {
 
         let label = NSTextField(labelWithString: "API Key")
         label.font = .systemFont(ofSize: 13, weight: .semibold)
-        let link = NSButton(title: "Get API Key", target: self, action: #selector(openAPIKeysPressed))
+        let link = GlassButton(title: "Get API Key", target: self, action: #selector(openAPIKeysPressed))
         link.isBordered = false
         link.contentTintColor = .linkColor
         link.image = NSImage(systemSymbolName: "arrow.up.right", accessibilityDescription: nil)

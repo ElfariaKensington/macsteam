@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		9FA3973E24F773AD821E40AC /* GlassChrome in Frameworks */ = {isa = PBXBuildFile; productRef = 98D32A50E78A185F42B51530 /* GlassChrome */; };
 		071881A12021FB821F1BC8C4 /* SteamStoreClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22A1DE83F5FBF0A4004D88D /* SteamStoreClient.swift */; };
 		0ADB1C9603F44951D9F03C48 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA713A95B53A14A4E5B8077A /* DesignSystem.swift */; };
 		0B2BC150C8706A443968C56D /* StepFailure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CD6F01B3FC167D2E4913CBA /* StepFailure.swift */; };
@@ -167,6 +168,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C6A06F1BBC9BE4EAF106ECB3 /* Sparkle in Frameworks */,
+				9FA3973E24F773AD821E40AC /* GlassChrome in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -460,6 +462,7 @@
 			name = MacsteamApp;
 			packageProductDependencies = (
 				41172064FBD70D28840A9DE0 /* Sparkle */,
+				98D32A50E78A185F42B51530 /* GlassChrome */,
 			);
 			productName = MacsteamApp;
 			productReference = 6EC79EE1F594D370DF523B99 /* Macsteam.app */;
@@ -498,6 +501,7 @@
 			mainGroup = A02EEB65A5B5E119FB83B079;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				BB08AAFC1B57CE1439FBBDDA /* XCLocalSwiftPackageReference "GlassChrome" */,
 				0F2C68D1CDE57D015E7C7083 /* XCRemoteSwiftPackageReference "Sparkle" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -884,7 +888,12 @@
 		};
 /* End XCRemoteSwiftPackageReference section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		BB08AAFC1B57CE1439FBBDDA = {isa = XCLocalSwiftPackageReference; relativePath = "macsteam-app/GlassChrome"; };
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
+		98D32A50E78A185F42B51530 /* GlassChrome */ = {isa = XCSwiftPackageProductDependency; package = BB08AAFC1B57CE1439FBBDDA; productName = GlassChrome; };
 		41172064FBD70D28840A9DE0 /* Sparkle */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 0F2C68D1CDE57D015E7C7083 /* XCRemoteSwiftPackageReference "Sparkle" */;

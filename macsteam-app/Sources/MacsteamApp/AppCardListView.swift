@@ -254,6 +254,8 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         reloadRows()
     }
 
+    func cachedImage(for id: Int) -> NSImage? { art.cachedImage(for: id) }
+
     func image(for id: Int) -> NSImage? { art.image(for: id) }
 
     func selectGame(_ id: Int) {
@@ -312,25 +314,29 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
     // MARK: - store resolution
 
+    private func requestRowArt(for appID: Int) -> NSImage? {
+        art.requestImage(for: appID, artWidth: Self.decodeWidth) { [weak self] id, image in
+            guard let self else { return }
+            self.applyToRows(appID: id) { $0.setArt(image) }
+            if self.selectedID == id { self.onChange?() }
+        }
+    }
+
     private func resolveAll() {
-        art.load(appIDs, artWidth: Self.decodeWidth,
-                 onName: { [weak self] id, _ in
-                     guard let self else { return }
-                     if self.query.isEmpty {
-                         self.applyToRows(appID: id) { $0.setName(self.displayName(for: id)) }
-                         if let selected = self.selectedID,
-                            selected == id || selected == self.store.config.appParents[id] { self.onChange?() }
-                     } else {
-                         self.reloadRows()
-                     }
-                     self.onMetadata?(id)
-                 },
-                 onArt: { [weak self] id, image in
-                     guard let self else { return }
-                     self.applyToRows(appID: id) { $0.setArt(image) }
-                     self.onMetadata?(id)
-                     if self.selectedID == id { self.onChange?() }
-                 })
+        art.resolveNames(appIDs) { [weak self] id, _ in
+            guard let self else { return }
+            if self.query.isEmpty {
+                self.applyToRows(appID: id) { $0.setName(self.displayName(for: id)) }
+                if self.outline.window != nil {
+                    _ = self.requestRowArt(for: id)
+                }
+                if let selected = self.selectedID,
+                   selected == id || selected == self.store.config.appParents[id] { self.onChange?() }
+            } else {
+                self.reloadRows()
+            }
+            self.onMetadata?(id)
+        }
     }
 
     private func applyToRows(appID: Int, _ apply: (AppRowCell) -> Void) {
@@ -403,7 +409,7 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         let values = [store.config.onlineFixGames[id] != nil, options.keepRealAppID,
                       options.startupAppID, options.overlayAppID, options.inputAppID, options.statsAppID]
         let controls = zip(labels, values).map { label, value in
-            let toggle = NSSwitch()
+            let toggle = GlassSwitch()
             toggle.setAccessibilityLabel(label)
             toggle.state = value ? .on : .off
             return toggle
@@ -414,7 +420,7 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         }
     }
 
-    private func saveOptions(id: Int, controls: [NSSwitch]) {
+    private func saveOptions(id: Int, controls: [GlassSwitch]) {
         do {
             try store.mutate { config in
                 config.onlineFixGames[id] = controls[0].state == .on ? OnlineFixOptions(
@@ -486,10 +492,10 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
         if let node = item as? AppNode {
             cell.configure(name: displayName(for: node.appID), appID: node.appID,
-                           art: art.image(for: node.appID), isDLC: false, dlcCount: node.dlc.count)
+                           art: requestRowArt(for: node.appID), isDLC: false, dlcCount: node.dlc.count)
         } else if let child = item as? DLCNode {
             cell.configure(name: displayName(for: child.appID), appID: child.appID,
-                           art: art.image(for: child.appID), isDLC: true)
+                           art: requestRowArt(for: child.appID), isDLC: true)
         }
         cell.actions = { [weak self] in
             guard let id = (item as? AppNode)?.appID ?? (item as? DLCNode)?.appID else { return nil }
@@ -608,7 +614,7 @@ final class AppRowCell: NSTableCellView {
     private let detailLabel = NSTextField(labelWithString: "")
 
     var actions: (() -> NSMenu?)?
-    private lazy var more = NSButton(image: NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Game Actions")!,
+    private lazy var more = GlassButton(image: NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Game Actions")!,
                                      target: self, action: #selector(showMenu))
 
     @objc private func showMenu() {
@@ -657,6 +663,7 @@ final class AppRowCell: NSTableCellView {
         addSubview(art)
         addSubview(placeholder)
         addSubview(labels)
+        more.symbolName = "ellipsis"
         more.isBordered = false
         more.translatesAutoresizingMaskIntoConstraints = false
         addSubview(more)

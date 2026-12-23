@@ -1,9 +1,40 @@
 import AppKit
+import CoreText
 import ImageIO
 
-// Artwork lives in the store client's disk cache. Only visible tiles keep decoded images.
+// Keep recent decoded covers across item reuse, separate from the disk cache.
 final class LibraryArtwork: NSView {
+    private static let covers: NSCache<NSNumber, CGImage> = {
+        let cache = NSCache<NSNumber, CGImage>()
+        cache.totalCostLimit = 20 * 1024 * 1024
+        cache.countLimit = 48
+        return cache
+    }()
+    var hasFullCover: Bool { loaded }
+    var currentCGImage: CGImage? {
+        guard let contents = picture.contents,
+              CFGetTypeID(contents as CFTypeRef) == CGImage.typeID else { return nil }
+        return (contents as! CGImage)
+    }
+    fileprivate var outgoingCGImage: (CGImage, Float)? {
+        guard let outgoing, let contents = outgoing.contents,
+              CFGetTypeID(contents as CFTypeRef) == CGImage.typeID else { return nil }
+        return ((contents as! CGImage), outgoing.opacity)
+    }
     private let picture = CALayer()
+    private var outgoing: CALayer?
+    private var fadeStart: CFTimeInterval = 0
+    func updateDissolve(at time: CFTimeInterval) -> Float {
+        guard let outgoing else { return 0 }
+        let t = Float(min(1,max(0,(time-fadeStart)/0.38)))
+        let opacity = 1-t*t*(3-2*t)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        outgoing.opacity = opacity
+        if t >= 1 { outgoing.removeFromSuperlayer(); self.outgoing = nil }
+        CATransaction.commit()
+        return opacity
+    }
     private let placeholder = NSImageView()
     private var request: Task<Void, Never>?
     private var currentID: Int?
@@ -31,28 +62,50 @@ final class LibraryArtwork: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         picture.frame = bounds
+        outgoing?.frame = bounds
         CATransaction.commit()
         placeholder.frame = bounds
     }
 
-    func display(_ id: Int, hero: Bool, header: NSImage?) {
+    func display(_ id: Int, hero: Bool, header: @autoclosure () -> NSImage?,
+                 deferredFallback: (@MainActor () -> NSImage?)? = nil) {
         if currentID != id {
             request?.cancel()
             currentID = id
             loaded = false
             fallback = nil
+            if !hero, let cached = Self.covers.object(forKey: NSNumber(value:id)) {
+                loaded = true
+                picture.contentsGravity = .resizeAspectFill
+                picture.contents = cached
+                placeholder.isHidden = true
+                NotificationCenter.default.post(name:GlassChromeView.posterChanged, object:self)
+                return
+            }
             picture.contents = nil
             placeholder.isHidden = false
             request = Task { [weak self] in
-                guard let image = await SteamStoreClient.shared.libraryArt(id, hero: hero),
-                      !Task.isCancelled, let self, self.currentID == id else { return }
-                self.loaded = true
-                self.picture.contentsGravity = .resizeAspectFill
-                self.picture.contents = image
-                self.placeholder.isHidden = true
+                let image = await SteamStoreClient.shared.decodeLibraryArt(id, hero: hero)
+                guard !Task.isCancelled, let self, self.currentID == id else { return }
+                if let image {
+                    if !hero {
+                        Self.covers.setObject(image, forKey:NSNumber(value:id), cost:image.bytesPerRow * image.height)
+                    }
+                    self.loaded = true
+                    self.picture.contentsGravity = .resizeAspectFill
+                    self.picture.contents = image
+                    self.placeholder.isHidden = true
+                    NotificationCenter.default.post(name:GlassChromeView.posterChanged,object:self)
+                } else if !self.loaded, let fb = deferredFallback?(), self.fallback !== fb {
+                    self.fallback = fb
+                    self.picture.contentsGravity = hero ? .resizeAspectFill : .resizeAspect
+                    self.picture.contents = fb.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                    self.placeholder.isHidden = true
+                    NotificationCenter.default.post(name:GlassChromeView.posterChanged,object:self)
+                }
             }
         }
-        if !loaded, let header, fallback !== header {
+        if !loaded, let header = header(), fallback !== header {
             fallback = header
             picture.contentsGravity = hero ? .resizeAspectFill : .resizeAspect
             picture.contents = header.cgImage(forProposedRect: nil, context: nil, hints: nil)
@@ -61,7 +114,17 @@ final class LibraryArtwork: NSView {
     }
 
     func replaceHero(_ image: CGImage?, transition: CATransition?) {
-        if let transition { picture.add(transition, forKey: "heroDissolve") }
+        outgoing?.removeFromSuperlayer()
+        outgoing = nil
+        if transition != nil, let old = picture.contents, image != nil {
+            let previous = CALayer()
+            previous.frame = picture.frame
+            previous.contentsGravity = .resizeAspectFill
+            previous.contents = old
+            layer?.insertSublayer(previous,above: picture)
+            outgoing = previous
+            fadeStart = CACurrentMediaTime()
+        }
         picture.contentsGravity = .resizeAspectFill
         picture.contents = image
         placeholder.isHidden = image != nil
@@ -73,14 +136,15 @@ final class LibraryArtwork: NSView {
     }
 }
 
-private extension SteamStoreClient {
-    func libraryArt(_ id: Int, hero: Bool) async -> CGImage? {
+extension SteamStoreClient {
+    nonisolated func decodeLibraryArt(_ id: Int, hero: Bool) async -> CGImage? {
         let info = await resolve(appIDs: [id])[id]
         let file = hero ? "library_hero.jpg" : "library_600x900.jpg"
         let path = (hero ? info?.heroPath : info?.coverPath) ?? file
         let root = "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/\(id)/"
         var candidates = path == file ? [file] : [path, file]
         if hero { candidates.append("header.jpg") }
+        let maxPx = hero ? 2400 : 480
         for name in candidates {
             guard !Task.isCancelled else { break }
             guard let data = await imageData(for: root + name), !Task.isCancelled,
@@ -88,7 +152,7 @@ private extension SteamStoreClient {
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: hero ? 2400 : 480
+                kCGImageSourceThumbnailMaxPixelSize: maxPx
             ]
             if let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
                 return image
@@ -98,16 +162,149 @@ private extension SteamStoreClient {
     }
 }
 
+// Direct CoreGraphics + CoreText backdrop rasterizer shared by Library and Store tiles.
+// Eliminates per-tile CALayer.render / _NSDrawTextCell overhead and draws at exact
+// device-pixel alignment so scrolling takes CoreGraphics's CGBlt_copyBytes fast path.
+@MainActor
+enum PosterBackdropCache {
+    private static let cache: NSCache<NSString, CGImage> = {
+        let c = NSCache<NSString, CGImage>()
+        c.totalCostLimit = 8 * 1024 * 1024
+        c.countLimit = 40
+        return c
+    }()
+
+    private static let placeholderFill = CGColor(srgbRed: 0.16, green: 0.22, blue: 0.32, alpha: 1)
+    private static let titleFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    private static let titleBoldFont = NSFont.systemFont(ofSize: 13, weight: .bold)
+    private static let subtitleFont = NSFont.systemFont(ofSize: 12, weight: .regular)
+
+    fileprivate static func drawTruncatedLine(_ text: String, font: NSFont, color: NSColor,
+                                              x: CGFloat, baselineY: CGFloat, maxWidth: CGFloat,
+                                              in ctx: CGContext) {
+        guard !text.isEmpty, maxWidth > 1 else { return }
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attrs))
+        let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        let drawLine: CTLine
+        if width > maxWidth {
+            let token = CTLineCreateWithAttributedString(NSAttributedString(string: "\u{2026}", attributes: attrs))
+            drawLine = CTLineCreateTruncatedLine(line, Double(maxWidth), .end, token) ?? line
+        } else {
+            drawLine = line
+        }
+        ctx.saveGState()
+        ctx.textMatrix = .identity
+        ctx.textPosition = CGPoint(x: x, y: baselineY)
+        CTLineDraw(drawLine, ctx)
+        ctx.restoreGState()
+    }
+
+    static func drawTile(in context: CGContext, dest: NSRect, scale: CGFloat,
+                         appearance: NSAppearance, cacheID: Int?,
+                         cover: CGImage?, aspectFill: Bool, dimAlpha: CGFloat,
+                         title: String, titleBold: Bool, subtitle: String) -> Bool {
+        guard dest.width > 0, dest.height > 0 else { return false }
+        let s = scale > 0 ? scale : 1
+        let px = (dest.minX * s).rounded()
+        let py = (dest.minY * s).rounded()
+        let pw = max(1, Int((dest.width * s).rounded()))
+        let ph = max(1, Int((dest.height * s).rounded()))
+        let aligned = CGRect(x: px / s, y: py / s, width: CGFloat(pw) / s, height: CGFloat(ph) / s)
+        let cacheable = (cacheID ?? 0) > 0 && cover != nil && aspectFill && dimAlpha <= 0.001
+        let key: NSString? = cacheable
+            ? "\(cacheID!):\(pw)x\(ph):\(appearance.name.rawValue):\(titleBold ? 1 : 0):\(title):\(subtitle)" as NSString
+            : nil
+        if let key, let cached = cache.object(forKey: key) {
+            context.draw(cached, in: aligned)
+            return true
+        }
+
+        var primaryColor = NSColor.labelColor
+        var secondaryColor = NSColor.secondaryLabelColor
+        appearance.performAsCurrentDrawingAppearance {
+            if let resolved = NSColor.labelColor.usingColorSpace(.sRGB) { primaryColor = resolved }
+            if let resolved = NSColor.secondaryLabelColor.usingColorSpace(.sRGB) { secondaryColor = resolved }
+        }
+
+        let tw = aligned.width, th = aligned.height
+        let renderTile: (CGContext) -> Void = { ctx in
+            let coverH = max(0, th - 49)
+            if coverH > 0 {
+                let coverRect = CGRect(x: 0, y: th - coverH, width: tw, height: coverH)
+                let r = min(12, coverRect.width * 0.5, coverRect.height * 0.5)
+                ctx.saveGState()
+                ctx.addPath(CGPath(roundedRect: coverRect, cornerWidth: r, cornerHeight: r, transform: nil))
+                ctx.clip()
+                ctx.setFillColor(placeholderFill)
+                ctx.fill(coverRect)
+                if let cover {
+                    let iw = CGFloat(cover.width), ih = CGFloat(cover.height)
+                    if iw > 0, ih > 0 {
+                        let fit = aspectFill
+                            ? max(coverRect.width / iw, coverRect.height / ih)
+                            : min(coverRect.width / iw, coverRect.height / ih)
+                        let dw = iw * fit, dh = ih * fit
+                        let imgRect = CGRect(x: coverRect.midX - dw * 0.5,
+                                             y: coverRect.midY - dh * 0.5,
+                                             width: dw, height: dh)
+                        ctx.draw(cover, in: imgRect)
+                    }
+                }
+                if dimAlpha > 0.001 {
+                    ctx.setFillColor(CGColor(gray: 0, alpha: dimAlpha))
+                    ctx.fill(coverRect)
+                }
+                ctx.restoreGState()
+            }
+            if th > coverH + 12 {
+                drawTruncatedLine(title, font: titleBold ? titleBoldFont : titleFont,
+                                  color: primaryColor, x: 1, baselineY: th - coverH - 23,
+                                  maxWidth: max(1, tw - 2), in: ctx)
+            }
+            if th > coverH + 30 {
+                drawTruncatedLine(subtitle, font: subtitleFont,
+                                  color: secondaryColor, x: 1, baselineY: th - coverH - 41,
+                                  maxWidth: max(1, tw - 2), in: ctx)
+            }
+        }
+
+        if let key, let space = context.colorSpace,
+           let off = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: space, bitmapInfo: context.bitmapInfo.rawValue) {
+            off.scaleBy(x: s, y: s)
+            renderTile(off)
+            if let image = off.makeImage() {
+                cache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+                context.draw(image, in: aligned)
+                return true
+            }
+        }
+
+        context.saveGState()
+        context.translateBy(x: aligned.minX, y: aligned.minY)
+        renderTile(context)
+        context.restoreGState()
+        return true
+    }
+}
+
 @MainActor
 protocol HoverPoster: AnyObject {
     var coverFrame: NSRect { get }
+    var hoverCursor: NSCursor? { get }
     func setHovered(_ active: Bool)
+}
+
+extension HoverPoster {
+    var hoverCursor: NSCursor? { nil }
 }
 
 // Layout and cell reuse can generate enter events without any pointer movement.
 // Only a real mouse move may reveal a poster action.
 final class PosterCollectionView: NSCollectionView {
     private weak var hovered: HoverPoster?
+    private var appliedHoverCursor = false
     var onPreviewChanged: ((Int) -> Void)?
     private var previewTask: Task<Void, Never>?
 
@@ -139,6 +336,23 @@ final class PosterCollectionView: NSCollectionView {
         showHover(on: poster, at: path.item)
     }
 
+    func syncHoverCursor() {
+        guard window?.isKeyWindow == true else {
+            if appliedHoverCursor {
+                appliedHoverCursor = false
+                NSCursor.arrow.set()
+            }
+            return
+        }
+        if let cursor = hovered?.hoverCursor {
+            appliedHoverCursor = true
+            cursor.set()
+        } else if appliedHoverCursor {
+            appliedHoverCursor = false
+            NSCursor.arrow.set()
+        }
+    }
+
     func showHover(on poster: HoverPoster?, at index: Int? = nil) {
         if let poster, hovered === poster { return }
         previewTask?.cancel()
@@ -146,6 +360,7 @@ final class PosterCollectionView: NSCollectionView {
         hovered?.setHovered(false)
         hovered = poster
         hovered?.setHovered(true)
+        syncHoverCursor()
         guard let poster, let index else { return }
         // Ignore brief crossings without delaying the action overlay.
         previewTask = Task { [weak self, weak poster] in
@@ -167,88 +382,26 @@ private final class PosterView: NSView {
     override var isFlipped: Bool { true }
 }
 
-private final class GalleryActionRow: NSButton {
-    var destructive = false
-    private var area: NSTrackingArea?
-    private var hovered = false { didSet { needsDisplay = true } }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
-        let tracking = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited], owner: self)
-        addTrackingArea(tracking)
-        area = tracking
-    }
-    override func mouseEntered(with event: NSEvent) { hovered = true }
-    override func mouseExited(with event: NSEvent) { hovered = false }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let accent: NSColor = destructive ? .systemRed : .controlAccentColor
-        let active = isEnabled && (hovered || isHighlighted)
-        if active {
-            accent.withAlphaComponent(isHighlighted ? 0.24 : 0.14).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
-        }
-        let color: NSColor = isEnabled ? (destructive ? .systemRed : .labelColor) : .disabledControlTextColor
-        let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-            .applying(.init(paletteColors: [isEnabled ? accent : color]))
-        if let icon = image?.withSymbolConfiguration(config) {
-            let size = icon.size
-            icon.draw(in: NSRect(x: 21 - size.width / 2, y: bounds.midY - size.height / 2,
-                                 width: size.width, height: size.height),
-                      from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-        }
-        let text = NSAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: color
-        ])
-        text.draw(at: NSPoint(x: 40, y: round(bounds.midY - text.size().height / 2)))
-    }
-}
-
 final class GalleryActionsController: NSViewController {
     private weak var list: AppCardListView?
     private let appID: Int
-    weak var popover: NSPopover?
-
+    weak var popover: GlassPopover?
     init(list: AppCardListView, appID: Int) {
         self.list = list
         self.appID = appID
-        super.init(nibName: nil, bundle: nil)
+        super.init(nibName:nil,bundle:nil)
     }
-    required init?(coder: NSCoder) { fatalError() }
-
+    required init?(coder:NSCoder) { fatalError() }
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 226, height: 260))
-        let name = NSTextField(labelWithString: list?.displayName(for: appID) ?? "")
-        name.font = .systemFont(ofSize: 13, weight: .semibold)
-        name.textColor = .secondaryLabelColor
-        name.lineBreakMode = .byTruncatingTail
-        name.frame = NSRect(x: 17, y: 229, width: 192, height: 18)
-        root.addSubview(name)
-        let divider = NSBox(frame: NSRect(x: 16, y: 115, width: 194, height: 1))
-        divider.boxType = .separator
-        root.addSubview(divider)
-        let actions = [("Display achievements", "trophy"), ("OnlineFix", "network"),
-                       ("Fix the game", "cross.case"), ("Copy AppID", "doc.on.doc"),
-                       ("View in Store", "bag"), ("Remove", "trash")]
-        for (index, action) in actions.enumerated() {
-            let button = GalleryActionRow(title: action.0, target: self, action: #selector(choose(_:)))
-            button.tag = index
-            button.image = NSImage(systemSymbolName: action.1, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 15, weight: .medium))
-            button.isBordered = false
-            button.setAccessibilityLabel(action.0)
-            button.frame = NSRect(x: 8, y: 190 - index * 34 - (index >= 3 ? 12 : 0), width: 210, height: 34)
-            button.destructive = index == 5
-            button.isEnabled = index >= 2 || ((1...0xffffff).contains(appID) && appID != 480)
-            root.addSubview(button)
-        }
-        view = root
+        let surface = GlassSurface(frame:NSRect(x:0,y:0,width:226,height:260))
+        surface.kind = 7
+        surface.label = list?.displayName(for:appID) ?? ""
+        surface.enabled = (1...0xffffff).contains(appID) && appID != 480
+        view = surface
     }
-
-    @objc private func choose(_ sender: NSButton) {
+    func choose(_ index: Int) {
         popover?.close()
-        switch sender.tag {
+        switch index {
         case 0: list?.onEdit?(appID, .achievements)
         case 1: list?.onEdit?(appID, .onlineFix)
         case 2: list?.onFixes?(appID)
@@ -270,10 +423,29 @@ private final class PosterItem: NSCollectionViewItem, HoverPoster {
     private let shade = NSView()
     private let tile = PosterView()
     private weak var list: AppCardListView?
-    private var popover: NSPopover?
+    private var popover: GlassPopover?
     private var pointerInside = false
     private var showingActions = false
     private(set) var id: Int?
+
+    func sample(in context: CGContext, at rect: NSRect, scale: CGFloat = 1) -> Bool {
+        guard rect.width > 0, rect.height > 0 else { return false }
+        let dim = showingActions ? 0.32 * shade.alphaValue : 0
+        return PosterBackdropCache.drawTile(
+            in: context,
+            dest: rect,
+            scale: scale,
+            appearance: tile.effectiveAppearance,
+            cacheID: id,
+            cover: cover.currentCGImage,
+            aspectFill: cover.hasFullCover,
+            dimAlpha: dim,
+            title: label.stringValue,
+            titleBold: isSelected,
+            subtitle: subtitle.stringValue
+        )
+    }
+
     override var isSelected: Bool {
         didSet {
             label.font = .systemFont(ofSize: 13, weight: isSelected ? .bold : .semibold)
@@ -291,6 +463,7 @@ private final class PosterItem: NSCollectionViewItem, HoverPoster {
         shade.layer?.cornerCurve = .continuous
         shade.isHidden = true
         actionButton.title = ""
+        actionButton.focusRingType = .none
         actionButton.isBordered = false
         actionButton.isTransparent = true
         actionButton.target = self
@@ -336,21 +509,24 @@ private final class PosterItem: NSCollectionViewItem, HoverPoster {
         tile.setAccessibilityLabel(label.stringValue)
         actionButton.setAccessibilityLabel("Actions for " + label.stringValue)
         subtitle.stringValue = node.dlc.isEmpty ? "App ID \(appID)" : "\(node.dlc.count) DLC"
-        cover.display(appID, hero: false, header: list.image(for: appID))
+        cover.display(appID, hero: false, header: list.cachedImage(for: appID),
+                      deferredFallback: { [weak list] in list?.image(for: appID) })
     }
 
     @objc private func showActions() {
         guard let id, let list, popover?.isShown != true else { return }
-        onSelect?(id)
-        let panel = NSPopover()
+        let panel = GlassPopover()
         let content = GalleryActionsController(list: list, appID: id)
         content.popover = panel
         panel.contentViewController = content
-        panel.behavior = .transient
-        panel.delegate = self
+        panel.onClose = { [weak self] in
+            self?.popover = nil
+            self?.updateActionsVisibility()
+        }
         popover = panel
         updateActionsVisibility()
-        panel.show(relativeTo: tile.visibleRect, of: tile, preferredEdge: .maxX)
+        panel.show(relativeTo: cover.bounds, of: cover, preferredEdge: .maxX)
+        onSelect?(id)
     }
 
     override func prepareForReuse() {
@@ -363,11 +539,26 @@ private final class PosterItem: NSCollectionViewItem, HoverPoster {
     }
 }
 
-extension PosterItem: NSPopoverDelegate {
-    func popoverDidClose(_ notification: Notification) {
-        guard notification.object as? NSPopover === popover else { return }
-        popover = nil
-        updateActionsVisibility()
+final class HeroButton: NSButton {
+    var chromeID = 0
+    private var tracking: NSTrackingArea?
+    @discardableResult private func forward(_ event: NSEvent, _ type: Int32) -> Bool {
+        let bar = window?.contentView?.subviews.compactMap { $0 as? GlassChromeView }.first
+        return bar?.heroInput(event, type: type) == Int32(30 + chromeID)
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard tracking == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow,.mouseEnteredAndExited,.inVisibleRect], owner: self)
+        tracking = area
+        addTrackingArea(area)
+    }
+    override func mouseEntered(with event: NSEvent) { forward(event,0) }
+    override func mouseExited(with event: NSEvent) { forward(event,0) }
+    override func mouseDown(with event: NSEvent) { if isEnabled { forward(event,1) } }
+    override func mouseDragged(with event: NSEvent) { forward(event,0) }
+    override func mouseUp(with event: NSEvent) {
+        if forward(event,2), isEnabled { sendAction(action,to:target) }
     }
 }
 
@@ -384,19 +575,21 @@ final class GalleryHeader: NSView {
     private var presentedID: Int?
     private var loadedHeroID: Int?
     private var pendingCaption: (() -> Void)?
-    var loadHero: @MainActor (Int) async -> CGImage? = { await SteamStoreClient.shared.libraryArt($0, hero: true) }
+    var loadHero: @MainActor (Int) async -> CGImage? = { await SteamStoreClient.shared.decodeLibraryArt($0, hero: true) }
     private static let heroes: NSCache<NSNumber, CGImage> = {
         let cache = NSCache<NSNumber, CGImage>()
-        cache.totalCostLimit = 48 * 1024 * 1024
-        cache.countLimit = 8
+        cache.totalCostLimit = 20 * 1024 * 1024
+        cache.countLimit = 2
         return cache
     }()
-    private var backdrop: NSView?
+    private static let heroPlaceholderFill = CGColor(srgbRed: 0.16, green: 0.22, blue: 0.32, alpha: 1)
+    private static let headingFont = NSFont.systemFont(ofSize: 20, weight: .bold)
+    private static let showAllFont = NSFont.systemFont(ofSize: 13, weight: .regular)
     private let shade = CAGradientLayer()
     private let title = NSTextField(labelWithString: "")
     private let details = NSTextField(labelWithString: "")
     private let heading = NSTextField(labelWithString: "")
-    private let showAll = NSButton()
+    private let showAll = GlassButton()
     private var arrows: [NSButton] = []
     private var shortcuts: [NSButton] = []
     private weak var list: AppCardListView?
@@ -406,20 +599,29 @@ final class GalleryHeader: NSView {
     private var metadata = ""
     var leading: CGFloat = 0
     var heroHeight: CGFloat = 0
+    func updateDissolve(at time: CFTimeInterval) -> Float { banner.updateDissolve(at: time) }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { NotificationCenter.default.post(name: GlassChromeView.artChanged, object: self) }
+    }
+    var showsHero: Bool { !isHidden && !banner.isHidden && heroHeight > 0 }
+    var hasCatalog = true {
+        didSet {
+            heading.isHidden = !hasCatalog
+            showAll.isHidden = !hasCatalog
+        }
+    }
+    var visibleArrows: Bool { arrows.first?.isHidden == false }
+    var visibleShortcuts: Int32 {
+        shortcuts.enumerated().reduce(0) { $0 | ($1.element.isHidden ? 0 : 1 << $1.offset) }
+    }
     var onStep: ((Int) -> Void)?
     var onAll: (() -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        if #available(macOS 26, *) {
-            let extensionView = NSBackgroundExtensionView()
-            extensionView.automaticallyPlacesContentView = false
-            extensionView.contentView = banner
-            addSubview(extensionView)
-            backdrop = extensionView
-        } else {
-            addSubview(banner)
-        }
+        // One full-width banner continues behind the floating sidebar.
+        addSubview(banner)
         banner.layer?.addSublayer(shade)
         title.wantsLayer = true
         details.wantsLayer = true
@@ -428,7 +630,9 @@ final class GalleryHeader: NSView {
         details.textColor = .white
         details.font = .systemFont(ofSize: 13, weight: .medium)
         details.lineBreakMode = .byTruncatingTail
-        heading.font = .systemFont(ofSize: 20, weight: .bold)
+        heading.font = Self.headingFont
+        showAll.glassKind = 9
+        showAll.focusRingType = .none
         showAll.isBordered = false
         showAll.contentTintColor = .controlAccentColor
         showAll.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
@@ -439,24 +643,32 @@ final class GalleryHeader: NSView {
         for delta in [-1, 1] {
             let label = delta < 0 ? "Previous game" : "Next game"
             let symbol = delta < 0 ? "chevron.left" : "chevron.right"
-            let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!,
+            let b = HeroButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!,
                              target: self, action: #selector(step(_:)))
-            if #available(macOS 26, *) { b.bezelStyle = .glass }
-            else { b.bezelStyle = .rounded }
+            b.focusRingType = .none
+            b.isBordered = false
+            b.imagePosition = .noImage
+            b.title = ""
+            b.setAccessibilityLabel(label)
             b.appearance = NSAppearance(named: .darkAqua)
             b.controlSize = .large
+            b.chromeID = delta < 0 ? 4 : 5
             b.tag = delta
             b.toolTip = label
             addSubview(b)
             arrows.append(b)
         }
         for (i, pair) in [("trophy", "Achievements"), ("network", "OnlineFix"), ("cross.case", "Game Fixes")].enumerated() {
-            let b = NSButton(image: NSImage(systemSymbolName: pair.0, accessibilityDescription: pair.1)!,
+            let b = HeroButton(image: NSImage(systemSymbolName: pair.0, accessibilityDescription: pair.1)!,
                              target: self, action: #selector(openAction(_:)))
-            b.bezelStyle = .rounded
-            if #available(macOS 26, *) { b.bezelStyle = .glass }
+            b.focusRingType = .none
+            b.isBordered = false
+            b.imagePosition = .noImage
+            b.title = ""
+            b.setAccessibilityLabel(pair.1)
             b.appearance = NSAppearance(named: .darkAqua)
             b.controlSize = .large
+            b.chromeID = i + 1
             b.tag = i
             b.toolTip = pair.1
             addSubview(b)
@@ -482,7 +694,7 @@ final class GalleryHeader: NSView {
         let available = max(1, w - left - 56)
         let columns = max(1, floor((available + 16) / 155))
         let width = floor((available - 16 * (columns - 1)) / columns)
-        let height = !artwork ? 0 : GalleryHeader.height(for: w - left)
+        let height = !artwork ? 0 : GalleryHeader.height(for: w)
         let top = height > 0 ? height + 65 : topInset + 65
         self.leading = left
         self.heroHeight = height
@@ -498,8 +710,110 @@ final class GalleryHeader: NSView {
         }
     }
 
+    func updateLeadingOnly(_ left: CGFloat) {
+        leading = left
+        let x = left + 28, right = bounds.width - 28
+        let h = heroHeight, w = max(1, right - x - 110)
+        let showShortcuts = !storeMode && w >= 400 && !banner.isHidden
+        title.frame = NSRect(x: x - 2, y: h - (w < 390 ? 81 : 91), width: w, height: 44)
+        details.frame = NSRect(x: x - 1, y: h - 42, width: showShortcuts ? w - 145 : w, height: 20)
+        heading.frame = NSRect(x: x - 2, y: bounds.height - 44, width: w, height: 27)
+    }
+
+    private var cachedHeroBackdrop: (id: ObjectIdentifier, w: Int, h: Int, image: CGImage)?
+    func drawHeroBackdrop(in context: CGContext, rect: NSRect, scale: CGFloat = 1) -> Bool {
+        guard showsHero, rect.width > 0, rect.height > 0 else { return false }
+        let s = scale > 0 ? scale : 1
+        let px = (rect.minX * s).rounded()
+        let py = (rect.minY * s).rounded()
+        let pw = max(1, Int((rect.width * s).rounded()))
+        let ph = max(1, Int((rect.height * s).rounded()))
+        let aligned = CGRect(x: px / s, y: py / s, width: CGFloat(pw) / s, height: CGFloat(ph) / s)
+        let img = banner.currentCGImage
+        let dissolving = banner.outgoingCGImage != nil
+        if let img, !dissolving, let c = cachedHeroBackdrop,
+           c.id == ObjectIdentifier(img), c.w == pw, c.h == ph {
+            context.draw(c.image, in: aligned)
+            return true
+        }
+        let renderInto: (CGContext, CGRect) -> Void = { ctx, r in
+            ctx.saveGState()
+            ctx.clip(to: r)
+            let drawAspectFill = { (image: CGImage, alpha: CGFloat) in
+                let iw = CGFloat(image.width), ih = CGFloat(image.height)
+                guard iw > 0, ih > 0 else { return }
+                let fit = max(r.width / iw, r.height / ih)
+                let dw = iw * fit, dh = ih * fit
+                let dst = CGRect(x: r.midX - dw / 2, y: r.midY - dh / 2, width: dw, height: dh)
+                ctx.setAlpha(alpha)
+                ctx.draw(image, in: dst)
+            }
+            if let img {
+                drawAspectFill(img, 1)
+            } else {
+                ctx.setFillColor(Self.heroPlaceholderFill)
+                ctx.fill(r)
+            }
+            if let (outImg, opacity) = self.banner.outgoingCGImage, opacity > 0.001 {
+                drawAspectFill(outImg, CGFloat(opacity))
+            }
+            ctx.setAlpha(1)
+            let edge = CGColor(gray: 0, alpha: 0.76)
+            let clear = CGColor(gray: 0, alpha: 0)
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                         colors: [edge, clear, clear, edge] as CFArray,
+                                         locations: [0, 0.45, 0.64, 1]) {
+                ctx.drawLinearGradient(gradient,
+                                       start: CGPoint(x: r.midX, y: r.maxY),
+                                       end: CGPoint(x: r.midX, y: r.minY),
+                                       options: [])
+            }
+            ctx.restoreGState()
+        }
+        if let img, !dissolving, let space = context.colorSpace,
+           let off = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: space, bitmapInfo: context.bitmapInfo.rawValue) {
+            renderInto(off, CGRect(origin: .zero, size: CGSize(width: pw, height: ph)))
+            if let cached = off.makeImage() {
+                cachedHeroBackdrop = (ObjectIdentifier(img), pw, ph, cached)
+                context.draw(cached, in: aligned)
+                return true
+            }
+        }
+        renderInto(context, aligned)
+        return true
+    }
+
+    func drawSectionBarBackdrop(in context: CGContext, chrome: NSView, crop: NSRect) {
+        guard !isHidden else { return }
+        var labelColor = NSColor.labelColor
+        var accentColor = NSColor.controlAccentColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if let resolved = NSColor.labelColor.usingColorSpace(.sRGB) { labelColor = resolved }
+            if let resolved = NSColor.controlAccentColor.usingColorSpace(.sRGB) { accentColor = resolved }
+        }
+        if !heading.isHidden, !heading.stringValue.isEmpty {
+            let rect = chrome.convert(heading.frame, from: self)
+            if rect.intersects(crop) {
+                let baselineY = crop.height - rect.maxY + 6
+                PosterBackdropCache.drawTruncatedLine(heading.stringValue, font: Self.headingFont,
+                                                      color: labelColor, x: rect.minX + 2,
+                                                      baselineY: baselineY, maxWidth: rect.width, in: context)
+            }
+        }
+        if !showAll.isHidden, !showAll.title.isEmpty {
+            let rect = chrome.convert(showAll.frame, from: self)
+            if rect.intersects(crop) {
+                let baselineY = crop.height - rect.maxY + 8
+                PosterBackdropCache.drawTruncatedLine(showAll.title, font: Self.showAllFont,
+                                                      color: accentColor, x: rect.minX + 8,
+                                                      baselineY: baselineY, maxWidth: rect.width - 14, in: context)
+            }
+        }
+    }
+
     // Keep the current artwork and controls together until the next image is ready.
-    private func present(_ id: Int, fallback: NSImage?, caption: @escaping () -> Void) {
+    private func present(_ id: Int, fallback: (@MainActor () -> NSImage?)?, caption: @escaping () -> Void) {
         if requestedID == id {
             if presentedID == id { caption() }
             else { pendingCaption = caption }
@@ -528,8 +842,11 @@ final class GalleryHeader: NSView {
             guard !Task.isCancelled, let self, self.requestedID == id else { return }
             if let image {
                 Self.heroes.setObject(image, forKey: NSNumber(value: id), cost: image.bytesPerRow * image.height)
+                self.commitHero(image, id: id)
+            } else {
+                let fb = fallback?()?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                self.commitHero(fb, id: id)
             }
-            self.commitHero(image ?? fallback?.cgImage(forProposedRect: nil, context: nil, hints: nil), id: id)
         }
     }
 
@@ -549,7 +866,8 @@ final class GalleryHeader: NSView {
             }
         }
         loadedHeroID = id
-        banner.replaceHero(image, transition: transition)
+        banner.replaceHero(image, transition: window == nil ? nil : transition)
+        NotificationCenter.default.post(name: GlassChromeView.artChanged, object: self)
         presentedID = id
         pendingCaption?()
         pendingCaption = nil
@@ -560,10 +878,10 @@ final class GalleryHeader: NSView {
     func updateStore(id: Int, name: String, bannerCount: Int, all: Bool, searching: Bool) {
         storeMode = true
         let hide = all || searching
-        [backdrop ?? banner, title, details].forEach { $0.isHidden = hide }
+        [banner, title, details].forEach { $0.isHidden = hide }
         heading.stringValue = searching ? "Search Results" : all ? "All Games" : "Featured Games"
         showAll.title = all ? "Featured" : "Show All"
-        showAll.isHidden = searching
+        showAll.isHidden = searching || !hasCatalog
         arrows.forEach { $0.isHidden = hide || bannerCount < 2 }
         if !hide {
             present(id, fallback: nil) { [weak self] in
@@ -576,14 +894,14 @@ final class GalleryHeader: NSView {
 
     func update(_ game: AppNode?, list: AppCardListView, count: Int, all: Bool, searching: Bool) {
         let hide = game == nil || searching || all
-        [backdrop ?? banner, title, details].forEach { $0.isHidden = hide }
+        [banner, title, details].forEach { $0.isHidden = hide }
         arrows.forEach { $0.isHidden = hide || count < 2 }
         heading.stringValue = searching ? "Search Results" : all ? "All Games" : "Recently Added"
         showAll.title = all ? "Featured" : "Show All"
-        showAll.isHidden = searching
+        showAll.isHidden = searching || !hasCatalog
         if let game, !hide {
             let id = game.appID
-            present(id, fallback: list.image(for: id)) { [weak self, weak list] in
+            present(id, fallback: { [weak list] in list?.image(for: id) }) { [weak self, weak list] in
                 guard let self, let list else { return }
                 self.applyCaption(game, list: list)
             }
@@ -617,17 +935,21 @@ final class GalleryHeader: NSView {
         details.stringValue = metadata + (achievementCount.map { "   ·   \($0) achievements" } ?? "")
     }
 
+    private var lastReportedHeroHeight: CGFloat = -1
     override func layout() {
         super.layout()
+        if lastReportedHeroHeight != heroHeight {
+            lastReportedHeroHeight = heroHeight
+            NotificationCenter.default.post(name: GlassChromeView.artChanged, object: self)
+        }
         let left = leading + 28, right = bounds.width - 28
         let h = heroHeight, w = max(1, right - left - 110)
-        let showShortcuts = !storeMode && w >= 400 && !(backdrop ?? banner).isHidden
+        let showShortcuts = !storeMode && w >= 400 && !banner.isHidden
         for (i, b) in shortcuts.enumerated() {
             b.isHidden = !showShortcuts || (i < 2 && (appID == 480 || !(1...0xffffff).contains(appID ?? 0)))
             b.frame = NSRect(x: right - 236 + CGFloat(i) * 44, y: h - 61, width: 40, height: 38)
         }
-        backdrop?.frame = NSRect(x: 0, y: 0, width: bounds.width, height: h)
-        banner.frame = NSRect(x: leading, y: 0, width: max(1, bounds.width - leading), height: h)
+        banner.frame = NSRect(x: 0, y: 0, width: max(1, bounds.width), height: h)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         shade.frame = banner.bounds
@@ -677,7 +999,7 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
         self.list = list
         super.init(frame: .zero)
         grid.collectionViewLayout = flow
-        grid.backgroundColors = [.clear]
+        grid.backgroundColors = [.textBackgroundColor]
         grid.isSelectable = true
         grid.register(PosterItem.self, forItemWithIdentifier: reuse)
         grid.dataSource = self
@@ -722,6 +1044,59 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
         if search != nil { scroll.contentView.scroll(to: .zero) }
     }
 
+    func animateLeadingInset(to targetWidth: CGFloat) {
+        let w = scroll.contentSize.width
+        guard w > 0 else { leadingInset = targetWidth; return }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            leadingInset = targetWidth
+            header.arrange(flow: flow, width: w, left: targetWidth, topInset: 52, artwork: hasArtwork)
+            return
+        }
+        let available = max(1, w - targetWidth - 56)
+        let columns = max(1, floor((available + 16) / 155))
+        let width = floor((available - 16 * (columns - 1)) / columns)
+        let height = !hasArtwork ? 0 : GalleryHeader.height(for: w)
+        let top = height > 0 ? height + 65 : 52 + 65
+        let size = NSSize(width: max(1, width), height: ceil(width * 1.5) + 49)
+        flow.itemSize = size
+        flow.minimumInteritemSpacing = 16
+        flow.minimumLineSpacing = 24
+        flow.sectionInset = NSEdgeInsets(top: top, left: targetWidth + 28, bottom: 28, right: 28)
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.30
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
+            context.allowsImplicitAnimation = true
+            grid.animator().performBatchUpdates(nil)
+        }
+    }
+
+    func updateAnimatingLeading(_ width: CGFloat) {
+        header.updateLeadingOnly(width)
+    }
+
+    func drawToolbarBackdrop(in context: CGContext, chrome: NSView, crop: NSRect, scale: CGFloat) -> Bool {
+        guard window === chrome.window, !isHiddenOrHasHiddenAncestor else { return false }
+        guard !games.isEmpty else { return true }
+        let headerRect = chrome.convert(header.bounds, from: header)
+        if headerRect.intersects(crop) {
+            if header.showsHero {
+                let bannerFrame = chrome.convert(NSRect(x: 0, y: 0, width: header.bounds.width, height: header.heroHeight), from: header)
+                if bannerFrame.intersects(crop) {
+                    let dest = NSRect(x: bannerFrame.minX, y: crop.height - bannerFrame.maxY, width: bannerFrame.width, height: bannerFrame.height)
+                    _ = header.drawHeroBackdrop(in: context, rect: dest, scale: scale)
+                }
+            }
+            header.drawSectionBarBackdrop(in: context, chrome: chrome, crop: crop)
+        }
+        for case let item as PosterItem in grid.visibleItems() {
+            let rect = chrome.convert(item.view.bounds, from: item.view)
+            guard rect.intersects(crop) else { continue }
+            let dest = NSRect(x: rect.minX, y: crop.height - rect.maxY, width: rect.width, height: rect.height)
+            _ = item.sample(in: context, at: dest, scale: scale)
+        }
+        return true
+    }
+
     func metadataChanged(_ id: Int) {
         if !query.isEmpty, games.map(\.appID) != list.filteredGames.reversed().map(\.appID) {
             reload()
@@ -763,10 +1138,8 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
     override func layout() {
         super.layout()
         scroll.frame = bounds
-        let safe: NSEdgeInsets?
-        if #available(macOS 26, *) { safe = superview?.safeAreaInsets } else { safe = nil }
-        let w = scroll.contentSize.width, left = safe?.left ?? leadingInset
-        header.arrange(flow: flow, width: w, left: left, topInset: safe?.top ?? topInset, artwork: hasArtwork)
+        let w = scroll.contentSize.width, left = leadingInset
+        header.arrange(flow: flow, width: w, left: left, topInset: 52, artwork: hasArtwork)
         empty.frame = NSRect(x: left, y: bounds.midY - 15, width: w - left, height: 30)
     }
 

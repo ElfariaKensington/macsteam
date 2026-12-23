@@ -686,7 +686,7 @@ final class LuaToolsFixCardView: NSView {
         var views: [NSView] = [title, meta, body, drift]
         var actions: [NSView] = []
         if fix.hasManifest {
-            let button = NSButton(title: "Manifest", target: self,
+            let button = GlassButton(title: "Manifest", target: self,
                                   action: #selector(manifestPressed))
             button.applyCapsuleStyle()
             button.controlSize = .small
@@ -697,7 +697,7 @@ final class LuaToolsFixCardView: NSView {
             actions.append(button)
         }
         if fix.hasFix {
-            let button = NSButton(title: "Install Fix", target: self,
+            let button = GlassButton(title: "Install Fix", target: self,
                                   action: #selector(fixPressed))
             button.applyCapsuleStyle()
             button.controlSize = .small
@@ -711,7 +711,7 @@ final class LuaToolsFixCardView: NSView {
             fixButton = button
             actions.append(button)
 
-            let undo = NSButton(title: "Undo", target: self,
+            let undo = GlassButton(title: "Undo", target: self,
                                 action: #selector(undoPressed))
             undo.applyCapsuleStyle()
             undo.controlSize = .small

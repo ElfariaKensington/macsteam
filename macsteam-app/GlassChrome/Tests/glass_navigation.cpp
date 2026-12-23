@@ -1,0 +1,143 @@
+// clang++ -std=c++20 -Imacsteam-app/GlassChrome/lg macsteam-app/GlassChrome/Tests/glass_navigation.cpp -o /tmp/glass-navigation
+#include "../Navigation.hpp"
+#include "../Segment.hpp"
+#include "../Contrast.hpp"
+#include <cassert>
+using namespace macsteam;
+int main() {
+    Contrast ink;
+    ink.sample({},8,8,14,true);
+    assert(ink.light && !ink.initialized);
+    std::array<uint8_t,32*16*4> pixels{};
+    auto sample=[&](int value){
+        pixels.fill(value);
+        for(size_t i=3;i<pixels.size();i+=4)pixels[i]=255;
+        ink.sample(lg::Image::fromPixels(32,16,pixels),8,8,14,false);
+    };
+    sample(0);
+    assert(ink.light && !ink.busy);
+    sample(125);
+    assert(ink.light && ink.busy);
+    sample(255);
+    assert(!ink.light && !ink.busy);
+    sample(125);
+    assert(!ink.light && ink.busy);
+    // Retina 2x sampling + white-glass tint lifts dark midtones toward light luminance.
+    Contrast retinaInk;
+    std::array<uint8_t,64*32*4> retinaPixels{};
+    retinaPixels.fill(90);
+    for(size_t i=3;i<retinaPixels.size();i+=4)retinaPixels[i]=255;
+    auto retinaImg=lg::Image::fromPixels(64,32,retinaPixels);
+    retinaInk.sample(retinaImg,16,8,14,false,2.f,0.16f);
+    assert(retinaInk.light);
+    Contrast tintedInk;
+    tintedInk.sample(retinaImg,16,8,14,true,2.f,0.42f);
+    assert(!tintedInk.light);
+
+    // Top-strip crop equivalence for toolbar controls (y in 16..52pt at 1.5x scale).
+    {
+        constexpr int fullW = 480, fullH = 240, stripH = 84; // 56pt * 1.5x = 84px
+        std::vector<uint8_t> fullBuf(fullW * fullH * 4);
+        for (int y = 0; y < fullH; ++y) {
+            for (int x = 0; x < fullW; ++x) {
+                size_t idx = size_t(y * fullW + x) * 4;
+                fullBuf[idx + 0] = uint8_t((x * 13 + y * 7) & 255);
+                fullBuf[idx + 1] = uint8_t((x * 5 + y * 19) & 255);
+                fullBuf[idx + 2] = uint8_t((x * 23 + y * 3) & 255);
+                fullBuf[idx + 3] = 255;
+            }
+        }
+        auto fullImg = lg::Image::fromPixels(fullW, fullH, fullBuf);
+        auto stripImg = lg::Image::fromPixels(fullW, stripH,
+            std::span<const uint8_t>(fullBuf.data(), size_t(fullW * stripH * 4)));
+        Contrast fullContrast, stripContrast;
+        fullContrast.sample(fullImg, 36.f, 16.f, 36.f, false, 1.5f, 0.16f);
+        stripContrast.sample(stripImg, 36.f, 16.f, 36.f, false, 1.5f, 0.16f);
+        assert(fullContrast.light == stripContrast.light && fullContrast.busy == stripContrast.busy);
+    }
+
+    Navigation nav;
+    nav.arrange({10,10,184,460});
+    int calls=0;
+    for(int i:{nav.Apps,nav.Steam,nav.Settings})nav.items[i].onSelect=[&]{++calls;};
+    auto send=[&](InputEvent::Type type,int row){
+        auto p=nav.layout.rows[row].center();
+        return nav.input({type,p.x,p.y});
+    };
+    assert(!send(InputEvent::MouseDown,0));
+    assert(send(InputEvent::MouseDown,nav.Apps));
+    auto start=nav.y;
+    send(InputEvent::MouseMove,nav.Steam);
+    for(int step=0;step<20;step++)nav.tick(1.f/120,false);
+    assert(nav.y>start && nav.lift>.75f && nav.selected==nav.Apps && !calls);
+    nav.input({InputEvent::MouseUp,404,181});
+    for(int i=0;i<120;i++)nav.tick(1.f/120,false);
+    assert(nav.y==start && nav.lift==0 && !calls);
+    for(auto signal:{InputEvent::FocusLost,InputEvent::Cancel}){
+        send(InputEvent::MouseDown,nav.Settings);
+        nav.input(InputEvent::signal(signal));
+        send(InputEvent::MouseUp,nav.Settings);
+        assert(!calls && nav.selected==nav.Apps);
+    }
+    send(InputEvent::MouseDown,nav.Apps);
+    send(InputEvent::MouseMove,nav.Settings);
+    send(InputEvent::MouseUp,nav.Settings);
+    send(InputEvent::MouseUp,nav.Settings);
+    assert(calls==1 && nav.selected==nav.Settings);
+    send(InputEvent::MouseDown,nav.Apps);
+    assert(nav.y!=start);
+    nav.tick(.016f,false);
+    assert(nav.y>start && nav.y<nav.layout.rows[nav.Settings].y);
+    send(InputEvent::MouseUp,nav.Apps);
+    nav.tick(.01f,true);
+    assert(calls==2 && nav.y==start);
+    for(float width:{126.f,146.f}){
+        Segment tab;
+        tab.control.frame={10,16,width,36};
+        tab.control.labels={"A","B"};
+        tab.input({InputEvent::MouseDown,35,34});
+        tab.input({InputEvent::MouseMove,10+width/2,34});
+        assert(tab.control.state().pressed && std::abs(tab.position.target-.5f)<.001f);
+        tab.input({InputEvent::Cancel});
+        assert(!tab.control.state().pressed && tab.position.target==0);
+        tab.input({InputEvent::MouseDown,35,34});
+        assert(tab.input({InputEvent::MouseUp,width,34})==1);
+        tab.input({InputEvent::MouseDown,35,34});
+        assert(tab.input({InputEvent::MouseUp,35,66})==-1 && tab.control.value()==1);
+    }
+
+    Switch toggle;
+    toggle.frame={8,5,54,24};
+    toggle.continuous=false;
+    assert(!toggle.moving());
+    int changes=0;
+    toggle.onChange=[&](bool){++changes;};
+    toggle.input({InputEvent::MouseDown,12,16});
+    assert(toggle.moving());
+    toggle.input({InputEvent::MouseMove,53,16});
+    assert(toggle.value() && toggle.state().pressed && changes==0);
+    toggle.input({InputEvent::FocusLost});
+    assert(!toggle.value() && !toggle.state().pressed && changes==0);
+    toggle.input({InputEvent::MouseDown,12,16});
+    toggle.input({InputEvent::MouseMove,53,16});
+    toggle.input({InputEvent::MouseUp,53,16});
+    assert(toggle.value() && changes==1);
+    for(int i=0;i<180;i++)toggle.tick(1.f/120.f);
+    assert(!toggle.moving());
+
+    GlassButton button;
+    button.frame={10,10,44,38};
+    assert(!button.moving());
+    button.config.onClick=[&]{++changes;};
+    button.input({InputEvent::MouseDown,22,20});
+    assert(button.state().pressed && button.moving());
+    button.input({InputEvent::MouseMove,90,20});
+    assert(!button.state().pressed);
+    button.input({InputEvent::MouseMove,20,20});
+    assert(button.state().pressed);
+    button.input({InputEvent::MouseUp,20,20});
+    assert(changes==2 && !button.state().pressed);
+    button.input({InputEvent::MouseLeave,-10,-10});
+    for(int i=0;i<180;i++)button.tick(1.f/120.f);
+    assert(!button.moving());
+}

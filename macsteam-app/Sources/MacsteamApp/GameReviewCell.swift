@@ -19,7 +19,7 @@ final class GameReviewCell: NSTableCellView {
     private let summaryLabel = NSTextField(labelWithString: "")
     private let markerLabel = NSTextField(labelWithString: "")
 
-    private let removeButton = NSButton()
+    private let removeButton = GlassButton()
     private let markerIcon = NSImageView()
     var onRemove: (() -> Void)?
 
@@ -72,6 +72,7 @@ final class GameReviewCell: NSTableCellView {
         removeButton.isBordered = false
         removeButton.bezelStyle = .regularSquare
         removeButton.imagePosition = .imageOnly
+        removeButton.symbolName = "xmark"
         removeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Remove game")
         removeButton.symbolConfiguration = .init(pointSize: 15, weight: .regular)
         removeButton.contentTintColor = Colors.quiet

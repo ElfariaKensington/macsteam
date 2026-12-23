@@ -291,7 +291,8 @@ final class StorePosterTests: XCTestCase {
             XCTAssertEqual(button.isEnabled, index == 0)
             let symbol = try XCTUnwrap(button.layer?.sublayers?.last)
             XCTAssertEqual(symbol.borderWidth, 0)
-            XCTAssertEqual(symbol.backgroundColor, NSColor.black.cgColor)
+            XCTAssertEqual(symbol.backgroundColor, NSColor.clear.cgColor)
+            XCTAssertEqual(button.subviews.compactMap { $0 as? GlassSurface }.first?.kind, 8)
             if index == 2 {
                 XCTAssertNil(symbol.sublayers?.first)
             } else {
@@ -321,6 +322,76 @@ final class StorePosterTests: XCTestCase {
 
 final class GalleryActionTests: XCTestCase {
     @MainActor
+    func testGalleryPlacementUsesScreenNotWindow() {
+        let screen = NSRect(x:-1600,y:32,width:1600,height:900)
+        let size = NSSize(width:226,height:260)
+        let poster = NSRect(x:-690,y:300,width:160,height:244)
+        let right = GlassPopover.galleryFrame(target:poster,size:size,screen:screen)
+        XCTAssertEqual(right.minX,poster.maxX+8)
+        XCTAssertEqual(right.midY,poster.midY)
+        let edge = poster.offsetBy(dx:492,dy:-256)
+        let left = GlassPopover.galleryFrame(target:edge,size:size,screen:screen)
+        XCTAssertEqual(left.maxX,edge.minX-8)
+        XCTAssertTrue(screen.contains(left))
+    }
+
+    @MainActor
+    func testPickerCloseKeepsButtonDrawable() throws {
+        _ = NSApplication.shared
+        let host = NSWindow(contentRect:NSRect(x:0,y:0,width:420,height:250),
+                            styleMask:.borderless,backing:.buffered,defer:false)
+        let root = try XCTUnwrap(host.contentView)
+        let picker = GlassPicker(frame:NSRect(x:120,y:110,width:116,height:29))
+        picker.addItems(withTitles:["First","Second"])
+        picker.selectItem(at:1)
+        root.addSubview(picker)
+        root.layoutSubtreeIfNeeded()
+        let frame = picker.surface.frame
+        for _ in 0..<3 {
+            picker.performClick(nil)
+            XCTAssertTrue(picker.surface.superview === picker)
+            XCTAssertEqual(picker.surface.frame,frame)
+            XCTAssertTrue(root.subviews.contains { ($0 as? GlassSurface)?.menuOpen == true })
+            picker.cancelOperation(nil)
+            XCTAssertEqual(picker.indexOfSelectedItem,1)
+            XCTAssertTrue(picker.surface.superview === picker)
+            XCTAssertEqual(picker.surface.frame,frame)
+            XCTAssertEqual(picker.focusRingType,.none)
+            XCTAssertFalse(root.subviews.contains { $0 is GlassSurface })
+        }
+    }
+
+    @MainActor
+    func testPickerOpeningDragAndCancellation() throws {
+        _ = NSApplication.shared
+        let host = NSWindow(contentRect:NSRect(x:0,y:0,width:280,height:200),
+                            styleMask:.borderless,backing:.buffered,defer:false)
+        let menu = GlassSurface(frame:NSRect(x:0,y:0,width:280,height:200))
+        menu.kind = 6
+        menu.anchor = NSRect(x:70,y:86,width:140,height:28)
+        menu.choices(["First","Second"])
+        menu.value = 1
+        host.contentView = menu
+        menu.paint()
+        func mouse(_ type:NSEvent.EventType, _ y:CGFloat) -> NSEvent? {
+            NSEvent.mouseEvent(with:type,location:NSPoint(x:130,y:y),modifierFlags:[],timestamp:0,
+                               windowNumber:host.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)
+        }
+        menu.input(mouse(.leftMouseDown,100),1)
+        XCTAssertTrue(menu.menuOpen)
+        menu.input(mouse(.leftMouseDragged,76),0)
+        XCTAssertEqual(menu.input(mouse(.leftMouseUp,76),2),2)
+        XCTAssertFalse(menu.menuOpen)
+        XCTAssertEqual(menu.value,2)
+        menu.input(mouse(.leftMouseDown,100),1)
+        menu.input(mouse(.leftMouseUp,100),2)
+        XCTAssertTrue(menu.menuOpen)
+        menu.input(nil,3)
+        XCTAssertFalse(menu.menuOpen)
+        XCTAssertEqual(menu.value,2)
+    }
+
+    @MainActor
     func testGalleryMenusAndTargets() async throws {
         _ = NSApplication.shared
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -331,11 +402,27 @@ final class GalleryActionTests: XCTestCase {
         var targets: [Int] = []
         list.onEdit = { targets.append($0); edits.append($1) }
         list.onFixes = { targets.append($0) }
-        let actions = GalleryActionsController(list: list, appID: 123)
-        let buttons = actions.view.subviews.compactMap { $0 as? NSButton }
-        XCTAssertEqual(buttons.map(\.title), ["Display achievements", "OnlineFix", "Fix the game",
-                                               "Copy AppID", "View in Store", "Remove"])
-        buttons.prefix(3).forEach { $0.performClick(nil) }
+        let host = NSWindow(contentRect:NSRect(x:0,y:0,width:226,height:260),
+                            styleMask:.borderless,backing:.buffered,defer:false)
+        for index in 0..<3 {
+            let actions = GalleryActionsController(list:list,appID:123)
+            let menu = try XCTUnwrap(actions.view as? GlassSurface)
+            host.contentView = menu
+            menu.paint()
+            XCTAssertEqual(menu.menuLabels, ["Display achievements", "OnlineFix", "Fix the game",
+                                            "Copy AppID", "View in Store", "Remove"])
+            let point = NSPoint(x:84,y:204-34*index)
+            func mouse(_ type:NSEvent.EventType) -> NSEvent? {
+                NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],timestamp:0,
+                                   windowNumber:host.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1)
+            }
+            menu.input(mouse(.leftMouseDown),1)
+            XCTAssertTrue(menu.menuOpen)
+            let result = Int(menu.input(mouse(.leftMouseUp),2))
+            XCTAssertEqual(result,index+1)
+            XCTAssertFalse(menu.menuOpen)
+            actions.choose(result-1)
+        }
         XCTAssertEqual(edits, [.achievements, .onlineFix])
         XCTAssertEqual(targets, [123, 123, 123])
     }
@@ -424,13 +511,14 @@ final class BannerPreviewTests: XCTestCase {
     @MainActor
     func testStorePickerRevealAndReducedMotion() throws {
         _ = NSApplication.shared
-        let picker = NSSegmentedControl()
-        MainViewController.revealSourcePicker(picker, reduceMotion: false)
-        let group = try XCTUnwrap(picker.layer?.animation(forKey: "storeSourceReveal") as? CAAnimationGroup)
-        XCTAssertEqual(group.animations?.count, 3)
-        XCTAssertEqual(group.duration, 0.38)
-        MainViewController.revealSourcePicker(picker, reduceMotion: true)
-        XCTAssertNil(picker.layer?.animation(forKey: "storeSourceReveal"))
-        XCTAssertEqual(picker.alphaValue, 1)
+        // Both segments now live in the Metal overlay, driven by this same
+        // progress value for the label fade, scale and translation.
+        let progress = GlassChromeView.providerProgress
+        XCTAssertEqual(progress(0, false), 0)
+        XCTAssertEqual(progress(0.19, false), 0.875, accuracy: 0.001)
+        XCTAssertLessThan(progress(0.36, false), 1)
+        XCTAssertEqual(progress(0.38, false), 1)
+        XCTAssertEqual(progress(0, true), 1)
+        XCTAssertEqual(progress(0.19, true), 1)
     }
 }

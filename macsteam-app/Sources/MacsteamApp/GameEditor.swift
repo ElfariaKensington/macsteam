@@ -9,8 +9,8 @@ final class GameEditor: NSViewController {
     let gameName: String
     private let cover: NSImage?
     private let content = NSView()
-    private let save = NSButton()
-    private let cancel = NSButton()
+    private let save = GlassButton()
+    private let cancel = GlassButton()
     private var commit: (() -> Void)?
     private var picker: AchievementPicker?
     var onClose: (() -> Void)?

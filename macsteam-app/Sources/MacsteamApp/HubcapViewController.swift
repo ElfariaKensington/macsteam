@@ -10,6 +10,7 @@ final class HubcapViewController: NSViewController {
     private lazy var storeInstaller = HubcapStoreInstaller(client: client, store: store)
     let search = NSSearchToolbarItem(itemIdentifier: .init("store.Hubcap.search"))
     private var searchField: NSSearchField { search.searchField }
+    private weak var catalogFooter: NSStackView?
     private var refreshButton: NSButton!
     private var loadMoreButton: NSButton!
     private(set) var posters: StorePosterGrid!
@@ -46,11 +47,12 @@ final class HubcapViewController: NSViewController {
         searchField.target = self
         searchField.action = #selector(searchFieldSubmitted)
 
-        refreshButton = NSButton(
+        refreshButton = GlassButton(
             image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh")!,
             target: self,
             action: #selector(refreshLibrary)
         )
+        (refreshButton as? GlassButton)?.symbolName = "arrow.clockwise"
         refreshButton.controlSize = .large
         refreshButton.toolTip = "Reload the first 100 games"
         refreshButton.setAccessibilityLabel("Reload first 100 Hubcap games")
@@ -97,11 +99,12 @@ final class HubcapViewController: NSViewController {
         statusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        copyStatusButton = NSButton(
+        copyStatusButton = GlassButton(
             image: NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy status")!,
             target: self,
             action: #selector(copyStatus)
         )
+        (copyStatusButton as? GlassButton)?.symbolName = "doc.on.doc"
         copyStatusButton.controlSize = .small
         copyStatusButton.toolTip = "Copy status"
         copyStatusButton.setAccessibilityLabel("Copy status")
@@ -130,6 +133,7 @@ final class HubcapViewController: NSViewController {
         footer.translatesAutoresizingMaskIntoConstraints = false
         footerStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        catalogFooter = footer
         posters.mount(in: root, empty: emptyState, footer: footer)
         updateEmptyState()
         view = root
@@ -467,6 +471,9 @@ final class HubcapViewController: NSViewController {
     }
 
     private func updateEmptyState() {
+        let connected = HubcapCredentialStore.apiKey != nil
+        posters.hasCatalog = connected
+        catalogFooter?.isHidden = !connected
         emptyState.isHidden = !games.isEmpty
     }
 

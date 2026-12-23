@@ -9,7 +9,7 @@ var targets: [Target] = [
     ),
     .executableTarget(
         name: "MacsteamApp",
-        dependencies: ["Sparkle"],
+        dependencies: ["Sparkle", "GlassChrome"],
         path: "Sources/MacsteamApp",
         resources: [.copy("Resources/hubcap-store.js"), .copy("Resources/properties.js")]
     )
@@ -29,6 +29,7 @@ let package = Package(
         .macOS(.v13)
     ],
     dependencies: [
+        .package(path: "GlassChrome"),
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.9.6"),
     ],
     targets: targets

@@ -225,12 +225,24 @@ actor SteamStoreClient {
             }
         }
     }
+    nonisolated static func cachedDiskData(for headerURL: String?) -> Data? {
+        guard let headerURL, isAllowed(headerURL) else { return nil }
+        let file = Paths.configDir
+            .appendingPathComponent("artwork", isDirectory: true)
+            .appendingPathComponent(cacheKey(headerURL) + ".jpg")
+        return try? Data(contentsOf: file)
+    }
 }
 
 @MainActor
 final class StoreArtLoader {
     private var resolved: [Int: StoreAppInfo] = [:]
-    private var images: [Int: NSImage] = [:]
+    private let images: NSCache<NSNumber, NSImage> = {
+        let cache = NSCache<NSNumber, NSImage>()
+        cache.totalCostLimit = 12 * 1024 * 1024
+        cache.countLimit = 48
+        return cache
+    }()
     private var loadingImages: Set<Int> = []
 
     func name(for appID: Int) -> String? {
@@ -238,22 +250,68 @@ final class StoreArtLoader {
         return (n?.isEmpty == false) ? n : nil
     }
 
-    func image(for appID: Int) -> NSImage? { images[appID] }
+    func cachedImage(for appID: Int) -> NSImage? {
+        images.object(forKey: NSNumber(value: appID))
+    }
+
+    func image(for appID: Int) -> NSImage? {
+        let key = NSNumber(value: appID)
+        if let cached = images.object(forKey: key) { return cached }
+        if let headerURL = resolved[appID]?.headerURL,
+           let data = SteamStoreClient.cachedDiskData(for: headerURL),
+           let (img, cost) = Self.decodeWithCost(data, targetWidth: 616) {
+            images.setObject(img, forKey: key, cost: cost)
+            return img
+        }
+        return nil
+    }
+
+    @discardableResult
+    func requestImage(for appID: Int, artWidth: CGFloat,
+                      onImage: @escaping (Int, NSImage) -> Void) -> NSImage? {
+        if let cached = image(for: appID) { return cached }
+        if let info = resolved[appID] {
+            loadImage(appID: appID, headerURL: info.headerURL, targetWidth: artWidth, onImage: onImage)
+        }
+        return nil
+    }
 
     private func loadImage(appID: Int, headerURL: String?, targetWidth: CGFloat,
                            onImage: @escaping (Int, NSImage) -> Void) {
-        guard headerURL != nil, images[appID] == nil,
+        let key = NSNumber(value: appID)
+        guard headerURL != nil, images.object(forKey: key) == nil,
               loadingImages.insert(appID).inserted else { return }
         Task { [weak self] in
             let data = await SteamStoreClient.shared.imageData(for: headerURL)
             guard let self else { return }
             self.loadingImages.remove(appID)
             guard let data else { return }
-            let img = targetWidth > 0 ? Self.decode(data, targetWidth: targetWidth)
-                                      : NSImage(data: data)
-            guard let img else { return }
-            self.images[appID] = img
-            onImage(appID, img)
+            if targetWidth > 0, let (img, cost) = Self.decodeWithCost(data, targetWidth: targetWidth) {
+                self.images.setObject(img, forKey: key, cost: cost)
+                onImage(appID, img)
+            } else if let img = NSImage(data: data) {
+                let cost = max(4096, Int(img.size.width * img.size.height * 4))
+                self.images.setObject(img, forKey: key, cost: cost)
+                onImage(appID, img)
+            }
+        }
+    }
+
+    func resolveNames(_ appIDs: [Int], onName: @escaping (Int, String) -> Void) {
+        let ids = appIDs.filter { $0 > 0 }
+        guard !ids.isEmpty else { return }
+        for id in ids {
+            if let n = name(for: id) { onName(id, n) }
+        }
+        let need = ids.filter { resolved[$0] == nil }
+        guard !need.isEmpty else { return }
+        Task { [weak self] in
+            let infos = await SteamStoreClient.shared.resolve(appIDs: need)
+            guard let self else { return }
+            for (id, info) in infos {
+                self.resolved[id] = info
+                if !info.name.isEmpty { onName(id, info.name) }
+            }
         }
     }
 
@@ -265,7 +323,7 @@ final class StoreArtLoader {
         for id in ids {
             if let n = name(for: id) { onName(id, n) }
             if let img = image(for: id) { onArt(id, img) }
-            if let info = resolved[id] {
+            else if let info = resolved[id] {
                 loadImage(appID: id, headerURL: info.headerURL,
                           targetWidth: artWidth, onImage: onArt)
             }
@@ -280,26 +338,36 @@ final class StoreArtLoader {
                 if !info.name.isEmpty { onName(id, info.name) }
             }
             for (id, info) in infos {
-                self.loadImage(appID: id, headerURL: info.headerURL,
-                               targetWidth: artWidth, onImage: onArt)
+                if let img = self.image(for: id) {
+                    onArt(id, img)
+                } else {
+                    self.loadImage(appID: id, headerURL: info.headerURL,
+                                   targetWidth: artWidth, onImage: onArt)
+                }
             }
         }
     }
 
+    private static func decodeWithCost(_ data: Data, targetWidth: CGFloat) -> (NSImage, Int)? {
+        if targetWidth > 0, let source = CGImageSourceCreateWithData(data as CFData, nil) {
+            let maxPx = max(64, Int(ceil(targetWidth)))
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPx
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                return (img, cg.bytesPerRow * cg.height)
+            }
+        }
+        guard let src = NSBitmapImageRep(data: data) else { return nil }
+        let img = NSImage(size: NSSize(width: src.pixelsWide, height: src.pixelsHigh))
+        img.addRepresentation(src)
+        return (img, src.bytesPerRow * src.pixelsHigh)
+    }
+
     static func decode(_ data: Data, targetWidth: CGFloat) -> NSImage? {
-        guard let src = NSBitmapImageRep(data: data) else { return NSImage(data: data) }
-        let scale = targetWidth / CGFloat(src.pixelsWide)
-        guard scale < 1 else {
-            let img = NSImage(size: NSSize(width: src.pixelsWide, height: src.pixelsHigh))
-            img.addRepresentation(src)
-            return img
-        }
-        let size = NSSize(width: targetWidth, height: CGFloat(src.pixelsHigh) * scale)
-        let img = NSImage(size: size, flipped: false) { rect in
-            NSGraphicsContext.current?.imageInterpolation = .high
-            src.draw(in: rect)
-            return true
-        }
-        return img
+        decodeWithCost(data, targetWidth: targetWidth)?.0
     }
 }

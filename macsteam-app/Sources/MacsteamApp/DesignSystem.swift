@@ -268,7 +268,7 @@ extension NSButton {
 
 @MainActor
 func makeButton(title: String, target: Any?, action: Selector) -> NSButton {
-    let b = NSButton(title: title, target: target, action: action)
+    let b = GlassButton(title: title, target: target, action: action)
     b.translatesAutoresizingMaskIntoConstraints = false
     b.applyCapsuleStyle()
     b.controlSize = .regular
@@ -357,6 +357,26 @@ final class EmptyStateView: NSStackView {
 }
 
 final class ResettableSlider: NSSlider {
+    private let glass = GlassSurface(frame: .zero)
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRingType = .none
+        NotificationCenter.default.removeObserver(self,name:NSWindow.didResignKeyNotification,object:nil)
+        if let window {
+            NotificationCenter.default.addObserver(self,selector:#selector(cancelSlider),name:NSWindow.didResignKeyNotification,object:window)
+        }
+        glass.kind = 3
+        glass.fitControl(self)
+        if glass.superview == nil { addSubview(glass) }
+        needsDisplay = true
+    }
+    override func layout() { super.layout(); glass.fitControl(self) }
+    override func draw(_ dirtyRect: NSRect) {
+        glass.enabled = isEnabled
+        glass.value = CGFloat((doubleValue-minValue)/max(0.001,maxValue-minValue))
+        glass.paint()
+    }
+    override var intrinsicContentSize: NSSize { NSSize(width: super.intrinsicContentSize.width, height: 32) }
     var defaultValue: Double?
 
     override func mouseDown(with event: NSEvent) {
@@ -365,8 +385,21 @@ final class ResettableSlider: NSSlider {
             sendAction(action, to: target)
             return
         }
-        super.mouseDown(with: event)
+        window?.makeFirstResponder(self)
+        trackGlass(event,1)
     }
+    @objc private func cancelSlider() { cancelOperation(nil) }
+    private func trackGlass(_ event: NSEvent?, _ type: Int32) {
+        guard isEnabled else { return }
+        let value = glass.input(event,type)
+        if value >= 0 {
+            doubleValue = minValue + Double(value)*(maxValue-minValue)
+            sendAction(action,to:target)
+        }
+    }
+    override func mouseDragged(with event: NSEvent) { trackGlass(event,0) }
+    override func mouseUp(with event: NSEvent) { trackGlass(event,2) }
+    override func cancelOperation(_ sender: Any?) { trackGlass(nil,3) }
 
     func snappedValue(min minVal: CGFloat, max maxVal: CGFloat, snapDistance: CGFloat) -> CGFloat {
         var h = Swift.min(Swift.max(CGFloat(doubleValue).rounded(), minVal), maxVal)
@@ -419,4 +452,520 @@ func makeSizeSliderBar(
     bar.spacing = 5
     bar.translatesAutoresizingMaskIntoConstraints = false
     return bar
+}
+
+// The host supplies native keyboard, editing, accessibility and target/action.
+// These controls render their surfaces using the same Metal package as the window.
+import GlassChrome
+
+@MainActor
+final class GlassSurface: NSView {
+    private final class Resource {
+        let pointer: OpaquePointer?
+        init(_ metal: CAMetalLayer) { pointer = msCreate(Unmanaged.passUnretained(metal).toOpaque()) }
+        deinit { msDestroy(pointer) }
+    }
+    private let metal = CAMetalLayer()
+    private var resource: Resource?
+    private var pendingChoices: [String] = []
+    private func activePointer() -> OpaquePointer? {
+        if let resource { return resource.pointer }
+        let created = Resource(metal)
+        resource = created
+        if !pendingChoices.isEmpty {
+            for (i, title) in pendingChoices.enumerated() {
+                msChoice(created.pointer, Int32(i + 1), title)
+            }
+        }
+        return created.pointer
+    }
+    func releaseResources() {
+        resource = nil
+        last = nil
+        texture = nil
+        forceTick = false
+        if metal.drawableSize != .zero { metal.drawableSize = .zero }
+    }
+    // Preserve the hit rectangle while allowing spring stretch and shadow
+    // outside it. Do not resize a Metal drawable in the middle of a drag.
+    func fitControl(_ control:NSView) {
+        control.clipsToBounds = false
+        control.layer?.masksToBounds = false
+        let b = control.bounds
+        let margin:CGFloat = 16
+        let frame = b.insetBy(dx:-margin,dy:-margin)
+        if self.frame != frame { self.frame = frame }
+        let h = kind == 6 ? min(b.height,24) : b.height
+        anchor = NSRect(x:margin+1,y:margin+(b.height-h)/2+1,width:max(0,b.width-2),height:max(0,h-2))
+        if kind == 6 { anchor = anchor.insetBy(dx:0,dy:-1) }
+    }
+    static func sample(_ view:NSView, rect:NSRect, scale:CGFloat) -> CGImage? {
+        guard let layer = view.layer, rect.width > 0, rect.height > 0,
+              let context = CGContext(data:nil,width:Int(ceil(rect.width*scale)),height:Int(ceil(rect.height*scale)),
+                                      bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.scaleBy(x:scale,y:scale)
+        var fillColor = NSColor.textBackgroundColor.cgColor
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            fillColor = NSColor.textBackgroundColor.cgColor
+        }
+        context.setFillColor(fillColor)
+        context.fill(NSRect(origin:.zero,size:rect.size))
+        context.translateBy(x:-rect.minX,y:-rect.minY)
+        layer.render(in:context)
+        return context.makeImage()
+    }
+    var texture: CGImage? { didSet { last = nil } }
+    var kind: Int32 = 0
+    var label = ""
+    var enabled = true
+    var primary = false
+    var destructive = false
+    var anchor = NSRect.zero
+    var value: CGFloat = 0
+    private var nextFrame = false
+    private var forceTick = false
+    private var lastTime = CACurrentMediaTime()
+    var menuLabels: [String] {
+        guard let ptr = activePointer() else { return [] }
+        var labels = [String]()
+        while let title = msMenuLabel(ptr, Int32(labels.count+1)) {
+            labels.append(String(cString:title))
+        }
+        return labels
+    }
+    var frozen = false
+    var menuOpen: Bool {
+        guard let ptr = resource?.pointer else { return false }
+        return msMenuOpen(ptr) != 0
+    }
+    func choices(_ titles: [String]) {
+        pendingChoices = titles
+        if let ptr = resource?.pointer {
+            for (i,title) in titles.enumerated() { msChoice(ptr,Int32(i+1),title) }
+        }
+    }
+    @discardableResult func input(_ event: NSEvent?, _ type: Int32) -> Float {
+        if let event, type != 4 { cursor = convert(event.locationInWindow,from:nil) }
+        let trackingMenu = kind == 6 && primary && menuOpen
+        let ptr = activePointer()
+        let result = msControlEvent(ptr,kind,type,Float(cursor.x),Float(bounds.height-cursor.y),
+                                    type == 4 ? Int32(event?.keyCode ?? 36) : 0)
+        if result >= 0 && [2,3,4,6].contains(kind) { value = CGFloat(result) }
+        if trackingMenu && !menuOpen { frozen = true; return result }
+        forceTick = true
+        last = nil
+        paint()
+        return result
+    }
+    var cursor = NSPoint(x: -1, y: -1)
+    private var last: (MSWidget, String)?
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        metal.isOpaque = false
+        wantsLayer = true
+        layer = metal
+        autoresizingMask = [.width,.height]
+        setAccessibilityElement(false)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            releaseResources()
+            return
+        }
+        last = nil
+        paint()
+    }
+    override func layout() { super.layout(); paint() }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); paint() }
+    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); paint() }
+    func paint() {
+        guard !frozen, let window, !isHiddenOrHasHiddenAncestor, bounds.width > 1, bounds.height > 1 else { return }
+        let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua,.aqua]) == .darkAqua
+        var state = MSWidget()
+        state.w = Float(bounds.width)
+        state.h = Float(bounds.height)
+        state.scale = Float(window.backingScaleFactor)
+        state.x = Float(cursor.x)
+        state.y = Float(bounds.height - cursor.y)
+        state.red = Float(accent.redComponent)
+        state.green = Float(accent.greenComponent)
+        state.blue = Float(accent.blueComponent)
+        state.kind = kind
+        state.progress = Float(value)
+        state.ax = Float(anchor.minX)
+        state.ay = Float(bounds.height-anchor.maxY)
+        state.aw = Float(anchor.width)
+        state.ah = Float(anchor.height)
+        state.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : 0
+        state.dark = dark ? 1 : 0
+        state.enabled = enabled ? 1 : 0
+        state.primary = primary ? 1 : 0
+        state.destructive = destructive ? 1 : 0
+        let now = CACurrentMediaTime()
+        let moving = resource.map { msWidgetMoving($0.pointer, kind) != 0 } ?? false
+        let changed = forceTick || (last.map { saved in
+            var old = saved.0
+            return saved.1 != label || memcmp(&old, &state, MemoryLayout<MSWidget>.size) != 0
+        } ?? true)
+        forceTick = false
+        if !changed && !moving { return }
+        metal.contentsScale = window.backingScaleFactor
+        last = (state,label)
+        state.dt = Float(min(1.0/30, max(0, now-lastTime)))
+        lastTime = now
+        let ptr = activePointer()
+        msWidget(ptr, state, label, texture)
+        if !nextFrame && msWidgetMoving(ptr, kind) != 0 {
+            nextFrame = true
+            DispatchQueue.main.asyncAfter(deadline:.now()+(1.0/60.0)) { [weak self] in
+                self?.nextFrame = false
+                self?.paint()
+            }
+        }
+    }
+}
+
+class GlassButton: NSButton {
+    let surface = GlassSurface(frame: .zero)
+    var symbolName: String? { didSet { refreshSkin() } }
+    var glassKind: Int32 = 0 { didSet { refreshSkin() } }
+    private var area: NSTrackingArea?
+    private var initializedSkin = false
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+    override var acceptsFirstResponder: Bool { isEnabled }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override var intrinsicContentSize: NSSize {
+        if glassKind == 2 { return NSSize(width: 68, height: 34) }
+        if glassKind == 4 { return NSSize(width: super.intrinsicContentSize.width+3, height: 20) }
+        if glassKind == 6 { return NSSize(width: 116, height: 29) }
+        if image != nil && (title.isEmpty || imagePosition == .imageOnly) { return NSSize(width: 29, height: 29) }
+        return NSSize(width: max(58, ceil((title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .regular)]).width)+27), height: 29)
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self,name:NSWindow.didResignKeyNotification,object:nil)
+        guard let window else { cancelOperation(nil); return }
+        NotificationCenter.default.addObserver(self,selector:#selector(lostKey),name:NSWindow.didResignKeyNotification,object:window)
+        isBordered = false
+        if surface.superview == nil {
+            surface.kind = glassKind
+            surface.fitControl(self)
+            addSubview(surface)
+        }
+        focusRingType = .none
+        initializedSkin = true
+        if glassKind != 6 { surface.value = state == .on ? 1 : 0 }
+        refreshSkin()
+    }
+    override func draw(_ dirtyRect: NSRect) { refreshSkin() }
+    override func layout() { super.layout(); if surface.superview === self { surface.fitControl(self) }; refreshSkin() }
+    override var title: String { didSet { invalidateIntrinsicContentSize(); refreshSkin() } }
+    override var state: NSControl.StateValue { didSet { refreshSkin() } }
+    override var isEnabled: Bool { didSet { refreshSkin() } }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard area == nil else { return }
+        let tracking = NSTrackingArea(rect: .zero, options: [.inVisibleRect,.activeInKeyWindow,.mouseEnteredAndExited], owner: self)
+        addTrackingArea(tracking)
+        area = tracking
+    }
+    @objc private func lostKey() { cancelOperation(nil) }
+    override func mouseEntered(with event: NSEvent) { surface.input(event,0) }
+    override func mouseExited(with event: NSEvent) { surface.input(event,5) }
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        window?.makeFirstResponder(self)
+        surface.input(event,1)
+    }
+    override func mouseDragged(with event: NSEvent) { surface.input(event,0) }
+    override func mouseUp(with event: NSEvent) {
+        let result = surface.input(event,2)
+        guard isEnabled, result >= 0 else { return }
+        if glassKind == 2 || glassKind == 4 { state = result > 0 ? .on : .off }
+        sendAction(action,to:target)
+    }
+    override func cancelOperation(_ sender: Any?) {
+        if initializedSkin { surface.input(nil,3) }
+    }
+    func refreshSkin() {
+        guard initializedSkin else { return }
+        surface.kind = glassKind
+        surface.enabled = isEnabled
+        surface.primary = keyEquivalent == "\r" || bezelColor != nil
+        surface.destructive = contentTintColor == .systemRed
+        if let symbolName { surface.label = "sf:" + symbolName }
+        else { surface.label = title }
+        if glassKind != 6 { surface.value = state == .on ? 1 : 0 }
+        surface.paint()
+    }
+}
+
+final class GlassSwitch: GlassButton {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        glassKind = 2
+        title = ""
+        setButtonType(.toggle)
+        setAccessibilityRole(.checkBox)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+// In-window glass presentation. The sampled region is the app's own content
+// under the panel, captured before insertion. No desktop capture permission.
+@MainActor
+final class GlassPopover: NSObject {
+    var contentViewController: NSViewController?
+    var onClose: (() -> Void)?
+    var transient = true
+    private var panel: NSView?
+    private var child: NSPanel?
+
+    static func galleryFrame(target: NSRect, size: NSSize, screen: NSRect) -> NSRect {
+        let area = screen.insetBy(dx:8,dy:8)
+        let right = target.maxX + 8
+        let left = target.minX - size.width - 8
+        let x = right + size.width <= area.maxX ? right : left
+        return NSRect(x:max(area.minX,min(x,area.maxX-size.width)).rounded(),
+                      y:max(area.minY,min(target.midY-size.height/2,area.maxY-size.height)).rounded(),
+                      width:size.width,height:size.height)
+    }
+    private var monitor: Any?
+    var isShown: Bool { panel?.superview != nil }
+    private weak var anchor: NSView?
+    private weak var previousResponder: NSResponder?
+    func show(relativeTo rect: NSRect, of anchor: NSView, preferredEdge: NSRectEdge) {
+        if isShown { close(); return }
+        guard let win = anchor.window, let root = win.contentView, let body = contentViewController?.view else { return }
+        self.anchor = anchor
+        let target = root.convert(rect, from: anchor)
+        let size = body.frame.size
+        let width = size.width, height = size.height
+        let side = preferredEdge == .maxX
+        let right = target.maxX + 8
+        let importing = contentViewController is ImportViewController
+        let x = side ? (right + width < root.bounds.maxX - 8 ? right : target.minX - width - 8)
+                     : target.midX - (importing ? 26 : width/2)
+        let gap:CGFloat = importing ? 15 : 6
+        let below = root.isFlipped ? target.maxY + gap : target.minY - height - gap
+        let above = root.isFlipped ? target.minY - height - gap : target.maxY + gap
+        let y = side ? target.midY-height/2 : (below > 6 && below + height < root.bounds.maxY-6 ? below : above)
+        var frame = NSRect(x: min(max(8,x),root.bounds.width-width-8),y:min(max(8,y),root.bounds.height-height-8),width:width,height:height).integral
+        let gallery = contentViewController as? GalleryActionsController
+        if gallery != nil {
+            let screenTarget = win.convertToScreen(anchor.convert(rect, to:nil))
+            let screen = NSScreen.screens.first { $0.frame.contains(NSPoint(x:screenTarget.midX,y:screenTarget.midY)) } ?? win.screen
+            guard let screen else { return }
+            let placement = Self.galleryFrame(target:screenTarget,size:size,screen:screen.visibleFrame)
+            frame = root.convert(win.convertFromScreen(placement),from:nil)
+            let window = NSPanel(contentRect:placement.insetBy(dx:-36,dy:-36),
+                styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            window.hasShadow = false
+            window.isReleasedWhenClosed = false
+            window.acceptsMouseMovedEvents = true
+            window.hidesOnDeactivate = false
+            window.appearance = root.effectiveAppearance
+            window.contentView?.wantsLayer = true
+            child = window
+        }
+        let host = NSView(frame: child == nil ? frame : NSRect(x:36,y:36,width:width,height:height))
+        host.wantsLayer = true
+        let glass = (body as? GlassSurface) ?? GlassSurface(frame: host.bounds)
+        if gallery == nil { glass.kind = 1 }
+        if importing {
+            host.clipsToBounds = false
+            glass.primary = true
+            glass.frame = host.bounds.insetBy(dx:-16,dy:-16)
+            glass.anchor = host.bounds.offsetBy(dx:16,dy:16)
+            glass.cursor = NSPoint(x:target.midX-frame.minX+16,y:height+16+gap)
+        }
+        if let source = root.subviews.first {
+            let crop = importing ? frame.insetBy(dx:-16,dy:-16) : frame
+            glass.texture = GlassSurface.sample(source,rect:source.convert(crop,from:root),scale:win.backingScaleFactor)
+        }
+        host.addSubview(glass)
+        body.frame = host.bounds
+        body.wantsLayer = true
+        if body !== glass { host.addSubview(body) }
+        host.layer?.shadowPath = CGPath(roundedRect: host.bounds.insetBy(dx: 1,dy: 1),cornerWidth: 21,cornerHeight: 21,transform: nil)
+        host.layer?.shadowOffset = CGSize(width: 0,height: -5)
+        host.layer?.shadowRadius = 15
+        host.layer?.shadowOpacity = 0.26
+        host.layer?.masksToBounds = false
+        previousResponder = win.firstResponder
+        panel = host
+        if let child {
+            child.contentView?.addSubview(host)
+            win.addChildWindow(child,ordered:.above)
+            child.orderFront(nil)
+        } else { root.addSubview(host) }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let spring = CASpringAnimation(keyPath: "transform.scale")
+            spring.fromValue = 0.91; spring.toValue = 1
+            spring.mass = 1; spring.damping = 29; spring.stiffness = 405
+            spring.duration = spring.settlingDuration
+            host.layer?.add(spring, forKey: "open")
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0; fade.toValue = 1; fade.duration = 0.14
+            host.layer?.add(fade, forKey: "fade")
+        }
+        let nc = NotificationCenter.default
+        for name in [NSWindow.didResignKeyNotification,NSWindow.willCloseNotification,NSWindow.willStartLiveResizeNotification] {
+            nc.addObserver(self, selector: #selector(windowChanged), name: name, object: win)
+        }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown,.leftMouseUp,.leftMouseDragged,.mouseMoved,.rightMouseDown,.keyDown,.scrollWheel]) { [weak self] event in
+            guard let self, let panel = self.panel, let win = panel.window else { return event }
+            if let gallery {
+                if event.type != .keyDown && event.window !== win {
+                    if [.leftMouseDown,.rightMouseDown,.scrollWheel].contains(event.type) {
+                        self.close()
+                        return event.type == .leftMouseDown ? nil : event
+                    }
+                    if event.type == .mouseMoved {
+                        glass.cursor = NSPoint(x:-1,y:-1)
+                        glass.input(nil,0)
+                    }
+                    return event
+                }
+                let type: Int32
+                switch event.type {
+                case .leftMouseDown: type = 1
+                case .leftMouseUp: type = 2
+                case .keyDown: type = 4
+                case .rightMouseDown,.scrollWheel: self.close(); return event
+                default: type = 0
+                }
+                let result = glass.input(event,type)
+                if result > 0 { gallery.choose(Int(result)-1) }
+                else if !glass.menuOpen { self.close() }
+                return nil
+            }
+            guard event.window === win else { return event }
+            if [.mouseMoved,.leftMouseUp,.leftMouseDragged].contains(event.type) { return event }
+            if event.type == .keyDown {
+                if event.keyCode == 53 { self.close(); return nil }
+                return event
+            }
+            if !panel.bounds.contains(panel.convert(event.locationInWindow, from: nil)), self.transient {
+                let anchorClick = self.anchor.map { $0.bounds.contains($0.convert(event.locationInWindow, from: nil)) } ?? false
+                self.close()
+                if anchorClick && event.type == .leftMouseDown { return nil }
+            }
+            return event
+        }
+    }
+    @objc private func windowChanged(_ notification: Notification) {
+        if transient || notification.name == NSWindow.willCloseNotification { close() }
+    }
+    func close() {
+        guard let panel else { return }
+        let window = panel.window
+        NotificationCenter.default.removeObserver(self)
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        self.panel = nil
+        if let field = window?.firstResponder as? NSView, field.isDescendant(of: panel) { window?.makeFirstResponder(previousResponder) }
+        contentViewController?.view.removeFromSuperview()
+        panel.removeFromSuperview()
+        if let child {
+            child.parent?.removeChildWindow(child)
+            child.orderOut(nil)
+            self.child = nil
+        }
+        onClose?()
+    }
+}
+
+// The button keeps a stable drawable. Only the independent menu layer
+// fades, so a large menu texture never gets scaled into the closed button.
+final class GlassPicker: GlassButton {
+    private var choices: [String] = []
+    private(set) var indexOfSelectedItem = -1
+    private var monitor: Any?
+    private var popup: GlassSurface?
+    func addItems(withTitles values: [String]) {
+        glassKind = 6
+        choices = values
+        surface.choices(values)
+    }
+    func selectItem(at index: Int) {
+        guard choices.indices.contains(index) else { return }
+        indexOfSelectedItem = index
+        surface.value = CGFloat(index+1)
+        title = choices[index]
+    }
+    override func mouseDown(with event: NSEvent) { open(event) }
+    override func performClick(_ sender: Any?) { open(nil) }
+    override func keyDown(with event: NSEvent) {
+        if [36,49,125,126].contains(event.keyCode) { open(event) }
+        else { super.keyDown(with:event) }
+    }
+    override func cancelOperation(_ sender: Any?) {
+        super.cancelOperation(sender)
+        finish()
+    }
+    private func open(_ event: NSEvent?) {
+        guard isEnabled, monitor == nil, let root = window?.contentView else { return }
+        window?.makeFirstResponder(self)
+        let frame = root.convert(bounds,from:self).insetBy(dx:-150,dy:-CGFloat(choices.count*34+40)).intersection(root.bounds)
+        let layer = GlassSurface(frame:frame)
+        popup = layer
+        layer.kind = 6
+        layer.primary = true
+        layer.value = CGFloat(indexOfSelectedItem+1)
+        layer.choices(choices)
+        if let source = root.subviews.first {
+            layer.texture = GlassSurface.sample(source,rect:source.convert(frame,from:root),scale:window?.backingScaleFactor ?? 1)
+        }
+        root.addSubview(layer)
+        let button = layer.convert(bounds,from:self)
+        layer.anchor = NSRect(x:button.minX+1,y:button.midY-12,width:button.width-2,height:24)
+        layer.paint()
+        layer.input(event,event?.type == .leftMouseDown ? 1 : 4)
+        guard layer.menuOpen else { finish(); return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.leftMouseUp,.leftMouseDragged,.rightMouseDown,.mouseMoved,.keyDown,.scrollWheel]) { [weak self] event in
+            guard let self else { return event }
+            guard event.window === self.window, event.type != .rightMouseDown, event.type != .scrollWheel else {
+                self.cancelOperation(nil)
+                return event
+            }
+            let type: Int32
+            switch event.type {
+            case .leftMouseDown: type = 1
+            case .leftMouseUp: type = 2
+            case .keyDown: type = 4
+            default: type = 0
+            }
+            let result = layer.input(event,type)
+            if !layer.menuOpen { self.finish() }
+            if result > 0 {
+                self.selectItem(at:Int(result)-1)
+                self.sendAction(self.action,to:self.target)
+            }
+            return nil
+        }
+    }
+    private func finish() {
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        guard let layer = popup else { return }
+        popup = nil
+        layer.frozen = true
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || window?.isKeyWindow != true {
+            layer.removeFromSuperview()
+        } else {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.12
+                context.timingFunction = CAMediaTimingFunction(name:.easeOut)
+                layer.animator().alphaValue = 0
+            } completionHandler: {
+                Task { @MainActor in layer.removeFromSuperview() }
+            }
+        }
+    }
 }

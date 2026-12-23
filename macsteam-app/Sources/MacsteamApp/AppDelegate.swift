@@ -1,6 +1,29 @@
 import AppKit
 
 @MainActor
+enum AppAppearance {
+    private static let key = "MacsteamAppearance"
+
+    static var isDark: Bool {
+        UserDefaults.standard.string(forKey: key) != "light"
+    }
+
+    static func apply(to window: NSWindow? = nil) {
+        let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        NSApp.appearance = appearance
+        window?.appearance = appearance
+        for w in NSApp.windows {
+            w.appearance = appearance
+        }
+    }
+
+    static func toggle(window: NSWindow? = nil) {
+        UserDefaults.standard.set(isDark ? "light" : "dark", forKey: key)
+        apply(to: window)
+    }
+}
+
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let appName = "macSteam Config"
     let store = ConfigStore()
@@ -11,9 +34,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if enforceSingleInstance() { return }
 
+        AppAppearance.apply()
         store.load()
-        HubcapStoreBridge.registerExecutable()
-        updaterManager.start()
+        // Side-by-side UI builds must not take over the installed app's helper or updater.
+        if Bundle.main.bundleIdentifier == "com.macsteam.app" {
+            HubcapStoreBridge.registerExecutable()
+            updaterManager.start()
+        }
 
         mainVC = MainViewController(store: store)
         buildMenu()
@@ -21,23 +48,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             contentRect: NSRect(x: 0, y: 0, width: 1040, height: 666),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
+        AppAppearance.apply(to: window)
         window.title = appName
-        window.titleVisibility = .visible
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
         window.tabbingMode = .disallowed
         window.contentViewController = mainVC
 
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        mainVC.view.wantsLayer = true
+        mainVC.view.layer?.cornerCurve = .continuous
+        mainVC.view.layer?.masksToBounds = true
         window.isRestorable = false
         window.contentMinSize = NSSize(width: 720, height: 480)
 
         window.autorecalculatesKeyViewLoop = true
         window.identifier = NSUserInterfaceItemIdentifier("MacsteamMainWindow")
 
-        let toolbar = NSToolbar(identifier: "MacsteamMainToolbar")
-        toolbar.delegate = mainVC
-        toolbar.displayMode = .iconOnly
-        toolbar.allowsUserCustomization = false
-        window.toolbar = toolbar
-        window.toolbarStyle = .unified
+        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            window.standardWindowButton(button)?.isHidden = true
+        }
         window.titlebarSeparatorStyle = .none
 
         window.setFrameAutosaveName("MacsteamMainWindow.v2")

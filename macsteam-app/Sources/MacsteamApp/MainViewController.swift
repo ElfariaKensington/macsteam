@@ -1,13 +1,35 @@
-// Main split view controller
+// Content and floating window chrome
 import AppKit
 
-final class MainViewController: NSSplitViewController {
+private final class ToolbarFadeView: NSView {
+    let gradient = CAGradientLayer()
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        gradient.locations = [0, 0.45, 0.75, 1]
+        gradient.startPoint = CGPoint(x: 0.5, y: 1)
+        gradient.endPoint = CGPoint(x: 0.5, y: 0)
+        layer?.addSublayer(gradient)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradient.frame = bounds
+        CATransaction.commit()
+    }
+}
+
+final class MainViewController: NSViewController {
     let store: ConfigStore
 
-    private var sidebarVC: SidebarViewController!
+    private let toolbarFadeView = ToolbarFadeView(frame: .zero)
+    private var toolbarFade: CAGradientLayer { toolbarFadeView.gradient }
+    private let sidebarVC = GlassChromeView(frame: .zero)
     private var detailContainerVC: NSViewController!
-    private let importPopover = NSPopover()
-    private let importItem = NSToolbarItem(itemIdentifier: .importApps)
+    private let importPopover = GlassPopover()
     private var importVC: ImportViewController!
     private var configVC: ConfigViewController!
     private let steamVC = SteamViewController()
@@ -17,11 +39,11 @@ final class MainViewController: NSSplitViewController {
     private var list: AppCardListView { configVC.appsCardList }
     private var usingGallery = true
     private var showingApps: Bool { activeItem == .config(.apps) }
-    private let appsTabs = NSSegmentedControl(labels: ["Installed", "Store"], trackingMode: .selectOne, target: nil, action: nil)
-    private var showingStore: Bool { showingApps && appsTabs.selectedSegment == 1 }
+    private var tab = 0
+    private var showingStore: Bool { showingApps && tab == 1 }
     private var selectedID: Int? { usingGallery ? gallery?.currentID : list.selectedID }
     private var previousIDs: [Int] = []
-    private let search = NSSearchToolbarItem(itemIdentifier: .librarySearch)
+    private let search = NSSearchToolbarItem(itemIdentifier: .init("apps.search"))
     enum Item: Equatable {
         case steam
         case config(ConfigViewController.Section)
@@ -40,20 +62,9 @@ final class MainViewController: NSSplitViewController {
             self?.libraryChanged()
             self?.storeVC.reloadFromStore()
         })
-        importPopover.behavior = .applicationDefined
-        importPopover.delegate = self
+        importPopover.transient = false
+        importPopover.onClose = { [weak self] in self?.installToolbar() }
         importVC.onClose = { [weak self] in self?.importPopover.close() }
-        importItem.label = "Import Apps"
-        importItem.toolTip = "Import Apps (⌘I)"
-        importItem.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "Import Apps")
-        importItem.target = self
-        importItem.action = #selector(toggleImport)
-        importItem.visibilityPriority = .high
-        if #unavailable(macOS 14) {
-            let button = NSButton(image: importItem.image!, target: self, action: #selector(toggleImport))
-            button.bezelStyle = .texturedRounded
-            importItem.view = button
-        }
         configVC = ConfigViewController(store: store)
         let gamesVC = GamesViewController(store: store, onConfigChanged: { [weak self] in
             self?.libraryChanged()
@@ -76,43 +87,82 @@ final class MainViewController: NSSplitViewController {
         }
         detailContainerVC = NSViewController()
         detailContainerVC.view = NSView()
+        detailContainerVC.view.wantsLayer = true
         detailContainerVC.addChild(steamVC)
         detailContainerVC.addChild(storeVC)
         detailContainerVC.addChild(configVC)
 
-        sidebarVC = SidebarViewController(onSelect: { [weak self] item in
-            self?.show(item)
-        })
-
-        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarVC)
-        sidebarItem.minimumThickness = 204
-        sidebarItem.preferredThicknessFraction = 0.196
-        sidebarItem.maximumThickness = 240
-        sidebarItem.canCollapse = true
-
-        let detailItem = NSSplitViewItem(viewController: detailContainerVC)
-        detailItem.minimumThickness = 414
-
-        if #available(macOS 26, *) { detailItem.automaticallyAdjustsSafeAreaInsets = true }
-        sidebarItem.collapseBehavior = .useConstraints
+        view = NSView(frame: NSRect(x: 0, y: 0, width: 1040, height: 666))
+        addChild(detailContainerVC)
+        view.addSubview(detailContainerVC.view)
+        view.addSubview(toolbarFadeView)
+        view.addSubview(sidebarVC)
+        sidebarVC.onSelect = { [weak self] in self?.show($0) }
+        sidebarVC.onResize = { [weak self] in self?.layoutContent() }
+        sidebarVC.onSidebarToggle = { [weak self] targetWidth in
+            guard let self else { return }
+            self.gallery?.animateLeadingInset(to: targetWidth)
+            self.storeVC.animateLeadingInset(to: targetWidth)
+        }
+        sidebarVC.onToggleTheme = { [weak self] in
+            guard let self else { return }
+            AppAppearance.toggle(window: self.view.window)
+            self.layoutContent()
+            self.sidebarVC.invalidateBackdrop()
+        }
+        sidebarVC.onImport = { [weak self] in self?.toggleImport() }
+        sidebarVC.onTab = { [weak self] index in
+            self?.tab = index
+            self?.appsTabChanged()
+        }
+        sidebarVC.onProvider = { [weak self] index in
+            if self?.importPopover.isShown == true { self?.importPopover.close() }
+            LuaProvider.current = index == 0 ? .hubcap : .luaTools
+        }
         sidebarVC.appCount = store.config.topLevelApps.count
-        appsTabs.selectedSegment = 0
-        appsTabs.segmentStyle = .rounded
-        appsTabs.segmentDistribution = .fillEqually
-        appsTabs.controlSize = .large
-        appsTabs.target = self
-        appsTabs.action = #selector(appsTabChanged)
-        appsTabs.setAccessibilityLabel("Apps")
-        appsTabs.frame.size = NSSize(width: 176, height: 32)
         search.searchField.placeholderString = "Search Apps"
         search.searchField.delegate = self
         search.preferredWidthForSearchField = 210
         search.searchField.setAccessibilityLabel("Search Apps")
 
-        addSplitViewItem(sidebarItem)
-        addSplitViewItem(detailItem)
+        layoutContent()
+    }
 
-        super.loadView()
+    private func layoutContent() {
+        let fullWidth = showingApps && (showingStore || usingGallery)
+        let width = fullWidth ? 0 : sidebarVC.sidebarWidth
+        let top: CGFloat = fullWidth ? 0 : 52
+        if sidebarVC.isSidebarAnimating {
+            gallery?.updateAnimatingLeading(sidebarVC.sidebarWidth)
+            storeVC.updateAnimatingLeading(sidebarVC.sidebarWidth)
+        } else {
+            gallery?.leadingInset = sidebarVC.sidebarWidth
+            storeVC.leadingInset = sidebarVC.sidebarWidth
+        }
+        view.layer?.cornerRadius = view.window?.styleMask.contains(.fullScreen) == true ? 0 : 36
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            self.view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        }
+        if sidebarVC.frame != view.bounds {
+            sidebarVC.frame = view.bounds
+        }
+        let detailFrame = NSRect(x: width, y: 0, width: max(0, view.bounds.width - width),
+                                 height: max(0, view.bounds.height - top))
+        if detailContainerVC.view.frame != detailFrame {
+            detailContainerVC.view.frame = detailFrame
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sidebarVC.posterGallery = showingApps && !showingStore && usingGallery ? gallery : nil
+        sidebarVC.storeBackdrop = showingStore ? storeVC : nil
+        sidebarVC.toolbarFade = toolbarFade
+        toolbarFadeView.isHidden = !fullWidth
+        toolbarFade.isHidden = !fullWidth
+        let fadeFrame = NSRect(x: 0, y: max(0, view.bounds.height - 116),
+                               width: view.bounds.width, height: 116)
+        if toolbarFadeView.frame != fadeFrame { toolbarFadeView.frame = fadeFrame }
+        toolbarFade.frame = toolbarFadeView.bounds
+        CATransaction.commit()
     }
 
     override func viewDidAppear() {
@@ -125,6 +175,7 @@ final class MainViewController: NSSplitViewController {
     // MARK: - Detail routing
 
     private func show(_ item: Item) {
+        if importPopover.isShown { importPopover.close() }
         activeItem = item
         if !showingApps { sidebarVC.showingArtwork = false }
         let child: NSViewController
@@ -144,29 +195,22 @@ final class MainViewController: NSSplitViewController {
         }
         view.window?.title = title
         view.window?.subtitle = ""
-        view.window?.titleVisibility = showingApps ? .hidden : .visible
-        view.window?.titlebarAppearsTransparent = false
-        if #available(macOS 26, *), showingStore {
-            view.window?.titlebarAppearsTransparent = true
-            sidebarVC.showingArtwork = true
-        }
         swapDetail(to: child.view)
         installToolbar()
     }
 
     private func swapDetail(to newView: NSView) {
         let host = detailContainerVC.view
+        layoutContent()
         guard newView.superview !== host else { return }
+        if !host.subviews.isEmpty { host.animatePageChange() }
         host.subviews.forEach { $0.removeFromSuperview() }
         newView.translatesAutoresizingMaskIntoConstraints = false
         host.addSubview(newView)
-        let safe = host.safeAreaLayoutGuide
-        var extended = false
-        if #available(macOS 26, *) { extended = newView === gallery || showingStore }
         NSLayoutConstraint.activate([
-            newView.topAnchor.constraint(equalTo: extended ? host.topAnchor : safe.topAnchor),
-            newView.leadingAnchor.constraint(equalTo: extended ? host.leadingAnchor : safe.leadingAnchor),
-            newView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            newView.topAnchor.constraint(equalTo: host.topAnchor),
+            newView.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            newView.trailingAnchor.constraint(equalTo: host.trailingAnchor),
             newView.bottomAnchor.constraint(equalTo: host.bottomAnchor),
         ])
     }
@@ -183,11 +227,9 @@ final class MainViewController: NSSplitViewController {
         if !showingApps { sidebarVC.select(.config(.apps)) }
         importVC.prepareForPresentation()
         importPopover.contentViewController = importVC
-        if #available(macOS 14, *) {
-            importPopover.show(relativeTo: importItem)
-        } else if let anchor = importItem.view {
-            importPopover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
-        }
+        view.layoutSubtreeIfNeeded()
+        let anchor = sidebarVC.importAnchor
+        importPopover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
     }
 
     @objc func importZip() {
@@ -196,23 +238,12 @@ final class MainViewController: NSSplitViewController {
     }
 }
 
-extension MainViewController: NSPopoverDelegate {
-    func popoverDidClose(_ notification: Notification) {
-        if !showingApps { installToolbar() }
-    }
-}
-
 // MARK: - Library
 
 extension MainViewController: NSSearchFieldDelegate {
     override func viewDidLayout() {
         super.viewDidLayout()
-        guard showingApps, !showingStore, let gallery else { return }
-        if #available(macOS 26, *) {
-            let safe = detailContainerVC.view.safeAreaInsets
-            gallery.leadingInset = safe.left
-            gallery.topInset = safe.top
-        }
+        layoutContent()
     }
 
     private func libraryChanged() {
@@ -271,7 +302,7 @@ extension MainViewController: NSSearchFieldDelegate {
         let id = selectedID
         usingGallery = enabled
         sidebarVC.showingArtwork = enabled && gallery.hasArtwork
-        if #available(macOS 26, *) { view.window?.titlebarAppearsTransparent = enabled }
+
         if enabled {
             swapDetail(to: gallery)
             if changed, let id { gallery.select(store.config.appParents[id] ?? id) }
@@ -306,7 +337,7 @@ extension MainViewController: NSSearchFieldDelegate {
     @objc func findApps() {
         if !showingApps { sidebarVC.select(.config(.apps)) }
         let item = showingStore ? storeVC.search : search
-        item.beginSearchInteraction()
+        view.window?.makeFirstResponder(item.searchField)
     }
 
     func controlTextDidChange(_ obj: Notification) {
@@ -316,101 +347,23 @@ extension MainViewController: NSSearchFieldDelegate {
     }
 }
 
-// MARK: - Toolbar
-
-extension MainViewController: NSToolbarDelegate {
+extension MainViewController {
     private func installToolbar() {
-        guard let toolbar = view.window?.toolbar else { return }
-        toolbar.centeredItemIdentifiers = [.appsTabs, .storeSource]
-        let ids = toolbarDefaultItemIdentifiers(toolbar)
-        let previous = toolbar.items.map(\.itemIdentifier)
-        let movingTabs = previous.contains(.appsTabs) && ids.contains(.appsTabs)
-            && previous.contains(.storeSource) != showingStore
-        let startX = appsTabs.convert(appsTabs.bounds, to: nil).midX
-        let common = zip(ids, previous).prefix { $0 == $1 }.count
-        for i in (common..<previous.count).reversed() { toolbar.removeItem(at: i) }
-        for i in common..<ids.count { toolbar.insertItem(withItemIdentifier: ids[i], at: i) }
-        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if movingTabs, !reduced {
-            view.window?.contentView?.superview?.layoutSubtreeIfNeeded()
-            let offset = startX - appsTabs.convert(appsTabs.bounds, to: nil).midX
-            appsTabs.wantsLayer = true
-            let settle = CABasicAnimation(keyPath: "transform.translation.x")
-            settle.fromValue = offset
-            settle.toValue = 0
-            settle.duration = 0.36
-            settle.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.85, 0.25, 1)
-            appsTabs.layer?.add(settle, forKey: "tabsSettle")
-        }
-        if showingStore && !previous.contains(.storeSource) {
-            Self.revealSourcePicker(storeVC.picker, reduceMotion: reduced)
-        }
-    }
-
-    static func revealSourcePicker(_ picker: NSSegmentedControl, reduceMotion: Bool) {
-        picker.wantsLayer = true
-        guard let layer = picker.layer else { return }
-        layer.removeAnimation(forKey: "storeSourceReveal")
-        guard !reduceMotion else { return }
-        let fade = CAKeyframeAnimation(keyPath: "opacity")
-        fade.values = [0, 0, 1, 1]
-        fade.keyTimes = [0, 0.12, 0.82, 1]
-        let expand = CABasicAnimation(keyPath: "transform.scale")
-        expand.fromValue = 0.88
-        expand.toValue = 1
-        let slide = CABasicAnimation(keyPath: "transform.translation.x")
-        slide.fromValue = -14
-        slide.toValue = 0
-        for motion in [expand, slide] {
-            motion.duration = 0.38
-            motion.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.85, 0.25, 1)
-        }
-        fade.duration = 0.38
-        let group = CAAnimationGroup()
-        group.animations = [fade, expand, slide]
-        group.duration = 0.38
-        layer.add(group, forKey: "storeSourceReveal")
-    }
-
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        var ids: [NSToolbarItem.Identifier] = [.flexibleSpace, .toggleSidebar, .sidebarTrackingSeparator]
-        if showingApps || importPopover.isShown { ids.append(.importApps) }
-        if showingApps { ids += [.flexibleSpace, .appsTabs] }
-        if showingStore { ids.append(.storeSource) }
-        ids.append(.flexibleSpace)
-        if showingApps { ids.append(showingStore ? storeVC.search.itemIdentifier : .librarySearch) }
-        return ids
-    }
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, .toggleSidebar, .sidebarTrackingSeparator, .importApps, .appsTabs, .librarySearch, .storeSource, storeVC.search.itemIdentifier]
-    }
-
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
-                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        switch id {
-        case .importApps: return importItem
-        case .appsTabs:
-            let tabs = NSToolbarItem(itemIdentifier: id)
-            tabs.label = "Apps"
-            tabs.view = appsTabs
-            tabs.visibilityPriority = .high
-            return tabs
-        case .librarySearch: return search
-        case .storeSource:
-            let source = NSToolbarItem(itemIdentifier: id)
-            source.label = "Install source within Steam"
-            source.view = storeVC.picker
-            return source
-        case storeVC.search.itemIdentifier: return storeVC.search
-        default: return nil
-        }
+        let item = showingStore ? storeVC.search : search
+        sidebarVC.configure(search: showingApps ? item.searchField : nil, store: showingStore,
+                            provider: LuaProvider.current == .hubcap ? 0 : 1)
     }
 }
 
-private extension NSToolbarItem.Identifier {
-    static let importApps = Self("apps.import")
-    static let appsTabs = Self("apps.tabs")
-    static let storeSource = Self("store.source")
-    static let librarySearch = Self("library.search")
+
+extension NSView {
+    func animatePageChange() {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        wantsLayer = true
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = 0.29
+        fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.65, 0.24, 1)
+        layer?.add(fade, forKey: "macsteamPage")
+    }
 }

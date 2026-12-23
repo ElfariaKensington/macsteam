@@ -3,13 +3,29 @@ import AppKit
 final class StoreViewController: NSViewController {
     private let luaToolsVC: GamesViewController
     private let hubcapVC: HubcapViewController
-    private let providers: [LuaProvider] = [.hubcap, .luaTools]
-    let picker = NSSegmentedControl()
     var onProviderChanged: (() -> Void)?
     var onArtwork: ((Bool) -> Void)?
     var search: NSSearchToolbarItem {
         LuaProvider.current == .luaTools ? luaToolsVC.search : hubcapVC.search
     }
+    var leadingInset: CGFloat = 0 {
+        didSet {
+            guard oldValue != leadingInset else { return }
+            shown?.view.additionalSafeAreaInsets.left = leadingInset
+            activeGrid?.needsLayout = true
+        }
+    }
+    func animateLeadingInset(to targetWidth: CGFloat) {
+        leadingInset = targetWidth
+        activeGrid?.animateLeadingInset(to: targetWidth)
+    }
+    func updateAnimatingLeading(_ width: CGFloat) {
+        activeGrid?.updateAnimatingLeading(width)
+    }
+    func drawToolbarBackdrop(in context: CGContext, chrome: NSView, crop: NSRect, scale: CGFloat) -> Bool {
+        activeGrid?.drawToolbarBackdrop(in: context, chrome: chrome, crop: crop, scale: scale) ?? false
+    }
+    private weak var activeGrid: StorePosterGrid?
     private var shown: NSViewController?
     private var observer: NSObjectProtocol?
 
@@ -22,18 +38,6 @@ final class StoreViewController: NSViewController {
 
     override func loadView() {
         let root = NSView()
-        picker.segmentCount = providers.count
-        for (i, provider) in providers.enumerated() {
-            picker.setLabel(provider == .luaTools ? "Lua" : provider.title, forSegment: i)
-        }
-        picker.segmentStyle = .rounded
-        picker.segmentDistribution = .fillEqually
-        picker.controlSize = .large
-        picker.trackingMode = .selectOne
-        picker.target = self
-        picker.action = #selector(pickerChanged)
-        picker.setAccessibilityLabel("Install source within Steam")
-        picker.frame.size = NSSize(width: 176, height: 32)
         view = root
         addChild(luaToolsVC)
         addChild(hubcapVC)
@@ -50,25 +54,19 @@ final class StoreViewController: NSViewController {
         if hubcapVC.isViewLoaded { hubcapVC.refreshInstalledState() }
     }
 
-    @objc private func pickerChanged() {
-        // The setter posts didChange, which swaps the content.
-        LuaProvider.current = providers[picker.selectedSegment]
-    }
-
     private func syncWithProvider() {
         let provider = LuaProvider.current
-        picker.selectedSegment = providers.firstIndex(of: provider) ?? 0
         let next: NSViewController = provider == .luaTools ? luaToolsVC : hubcapVC
         guard next !== shown else { return }
+        if shown != nil { view.animatePageChange() }
         shown?.view.removeFromSuperview()
         shown = next
         let content = view
         next.view.translatesAutoresizingMaskIntoConstraints = false
         let grid = provider == .luaTools ? luaToolsVC.posters! : hubcapVC.posters!
-        grid.insets = { [weak self] in
-            if #available(macOS 26, *) { return self?.view.superview?.safeAreaInsets ?? NSEdgeInsets() }
-            return NSEdgeInsets()
-        }
+        activeGrid = grid
+        next.view.additionalSafeAreaInsets.left = leadingInset
+        grid.insets = { [weak self] in NSEdgeInsets(top: 52, left: self?.leadingInset ?? 0, bottom: 0, right: 0) }
         grid.onArtwork = { [weak self, weak next] visible in
             guard let self, self.shown === next else { return }
             self.onArtwork?(visible)
@@ -138,6 +136,12 @@ final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollect
     }
 
     private let header = GalleryHeader()
+    var hasCatalog = true {
+        didSet {
+            header.hasCatalog = hasCatalog
+            needsLayout = true
+        }
+    }
     private var all = false
     private var featuredIndex = 0
     private var searching = false
@@ -167,7 +171,7 @@ final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollect
         flow.sectionInset = NSEdgeInsets(top: 6, left: 0, bottom: 18, right: 0)
         flow.itemSize = NSSize(width: 136, height: 253)
         collection.collectionViewLayout = flow
-        collection.backgroundColors = [.clear]
+        collection.backgroundColors = [.textBackgroundColor]
         collection.register(StorePoster.self, forItemWithIdentifier: posterReuseID)
         collection.dataSource = self
         collection.delegate = self
@@ -199,6 +203,10 @@ final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollect
     required init?(coder: NSCoder) { fatalError() }
 
     func mount(in root: NSView, empty: CatalogEmptyState, footer: NSStackView) {
+        root.wantsLayer = true
+        (root.window?.effectiveAppearance ?? NSApp.effectiveAppearance).performAsCurrentDrawingAppearance {
+            root.layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+        }
         [self, empty, footer].forEach { root.addSubview($0) }
         let center = empty.centerYAnchor.constraint(equalTo: centerYAnchor)
         emptyCenter = center
@@ -242,13 +250,78 @@ final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollect
         onArtwork?(visible)
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            self.superview?.layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            self.superview?.layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+        }
+    }
+
+    func animateLeadingInset(to targetWidth: CGFloat) {
+        let w = contentSize.width
+        guard w > 0 else { return }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            header.arrange(flow: flow, width: w, left: targetWidth, topInset: 52, artwork: hasArtwork)
+            return
+        }
+        let available = max(1, w - targetWidth - 56)
+        let columns = max(1, floor((available + 16) / 155))
+        let width = floor((available - 16 * (columns - 1)) / columns)
+        let height = !hasArtwork ? 0 : GalleryHeader.height(for: w)
+        let top = height > 0 ? height + 65 : 52 + 65
+        let size = NSSize(width: max(1, width), height: ceil(width * 1.5) + 49)
+        flow.itemSize = size
+        flow.minimumInteritemSpacing = 16
+        flow.minimumLineSpacing = 24
+        flow.sectionInset = NSEdgeInsets(top: top, left: targetWidth + 28, bottom: 28, right: 28)
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.30
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
+            context.allowsImplicitAnimation = true
+            collection.animator().performBatchUpdates(nil)
+        }
+    }
+
+    func updateAnimatingLeading(_ width: CGFloat) {
+        header.updateLeadingOnly(width)
+    }
+
+    func drawToolbarBackdrop(in context: CGContext, chrome: NSView, crop: NSRect, scale: CGFloat) -> Bool {
+        guard window === chrome.window, !isHiddenOrHasHiddenAncestor else { return false }
+        let headerRect = chrome.convert(header.bounds, from: header)
+        if headerRect.intersects(crop) {
+            if header.showsHero {
+                let bannerFrame = chrome.convert(NSRect(x: 0, y: 0, width: header.bounds.width, height: header.heroHeight), from: header)
+                if bannerFrame.intersects(crop) {
+                    let dest = NSRect(x: bannerFrame.minX, y: crop.height - bannerFrame.maxY, width: bannerFrame.width, height: bannerFrame.height)
+                    _ = header.drawHeroBackdrop(in: context, rect: dest, scale: scale)
+                }
+            }
+            header.drawSectionBarBackdrop(in: context, chrome: chrome, crop: crop)
+        }
+        for case let item as StorePoster in collection.visibleItems() {
+            let rect = chrome.convert(item.view.bounds, from: item.view)
+            guard rect.intersects(crop) else { continue }
+            let dest = NSRect(x: rect.minX, y: crop.height - rect.maxY, width: rect.width, height: rect.height)
+            _ = item.sample(in: context, at: dest, scale: scale)
+        }
+        return true
+    }
+
     override func layout() {
         super.layout()
         let w = contentSize.width
         guard w > 0 else { return }
         let safe = insets()
         header.arrange(flow: flow, width: w, left: safe.left, topInset: safe.top, artwork: hasArtwork)
-        emptyCenter?.constant = header.frame.height / 2
+        emptyCenter?.constant = hasCatalog ? header.frame.height / 2 : header.heroHeight / 2 + 18
         updateArtworkVisibility()
     }
 
@@ -261,6 +334,7 @@ final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollect
                   let game = entry(index) else { continue }
             item.updateAction(game)
         }
+        collection.syncHoverCursor()
     }
 
     func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
@@ -282,9 +356,13 @@ final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollect
 
 final class PosterActionButton: NSButton {
     var posterCursor: NSCursor? { complete || isEnabled ? .pointingHand : nil }
+    var isShowingOverlay: Bool { symbol.opacity > 0 }
     private var pointerInside = false
     private var complete = false
     private var adding = false
+    private var releaseGen: UInt64 = 0
+    private let glass = GlassSurface(frame:.zero)
+    weak var artwork: LibraryArtwork?
     private let tint = CALayer()
     private let symbol = CALayer()
 
@@ -296,10 +374,16 @@ final class PosterActionButton: NSButton {
         layer?.cornerRadius = 12
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
+        focusRingType = .none
+        glass.kind = 8
+        glass.autoresizingMask = []
+        addSubview(glass)
+        tint.zPosition = 1
+        symbol.zPosition = 2
         tint.backgroundColor = NSColor.black.withAlphaComponent(0.32).cgColor
         tint.opacity = 0
         layer?.addSublayer(tint)
-        symbol.backgroundColor = NSColor.black.cgColor
+        symbol.backgroundColor = NSColor.clear.cgColor
         symbol.opacity = 0
         symbol.cornerRadius = 26
         symbol.shadowColor = NSColor.black.cgColor
@@ -349,7 +433,6 @@ final class PosterActionButton: NSButton {
                 mark.add(spin, forKey: "adding")
             }
         }
-        window?.invalidateCursorRects(for: self)
         setHovered(pointerInside)
     }
 
@@ -358,15 +441,32 @@ final class PosterActionButton: NSButton {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         tint.frame = bounds
+        if symbol.opacity > 0 { updateGlass() }
         symbol.bounds = NSRect(x: 0, y: 0, width: 52, height: 52)
         symbol.position = CGPoint(x: bounds.midX, y: bounds.midY)
         CATransaction.commit()
     }
 
-    override func resetCursorRects() {
-        super.resetCursorRects()
-        if let posterCursor { addCursorRect(visibleRect, cursor: posterCursor) }
+    private func updateGlass() {
+        let frame = NSRect(x:bounds.midX-34,y:bounds.midY-34,width:68,height:68)
+        glass.frame = frame
+        if let artwork {
+            glass.texture = GlassSurface.sample(artwork,rect:frame,scale:window?.backingScaleFactor ?? 1)
+        }
+        glass.anchor = bounds.offsetBy(dx:-frame.minX,dy:-frame.minY)
+        glass.paint()
     }
+    override func mouseDown(with event:NSEvent) {
+        guard isEnabled else { return }
+        setHovered(true)
+        window?.makeFirstResponder(self)
+        glass.input(event,1)
+    }
+    override func mouseDragged(with event:NSEvent) { glass.input(event,0) }
+    override func mouseUp(with event:NSEvent) {
+        if glass.input(event,2) > 0 && isEnabled { sendAction(action,to:target) }
+    }
+    override func cancelOperation(_ sender:Any?) { glass.input(nil,3) }
 
     override func highlight(_ flag: Bool) {
         super.highlight(flag)
@@ -406,10 +506,13 @@ final class PosterActionButton: NSButton {
         let visible = adding || (requested && (complete || isEnabled))
         let opacity: Float = visible ? 1 : 0
         guard symbol.opacity != opacity else { return }
+        releaseGen &+= 1
+        let gen = releaseGen
         let motion = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for part in [tint, symbol] {
+        if visible { updateGlass() }
+        for part in [tint, symbol, glass.layer].compactMap({ $0 }) {
             let start = part.presentation()?.opacity ?? part.opacity
             part.removeAnimation(forKey: "posterFade")
             part.opacity = opacity
@@ -424,9 +527,26 @@ final class PosterActionButton: NSButton {
         }
         animateScale(to: visible ? 1 : 0.76, spring: visible)
         CATransaction.commit()
+        if !visible {
+            if !motion || window == nil {
+                releaseGlassIfHidden()
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.13) { [weak self] in
+                    guard let self, self.releaseGen == gen else { return }
+                    self.releaseGlassIfHidden()
+                }
+            }
+        }
+    }
+
+    func releaseGlassIfHidden() {
+        guard symbol.opacity == 0 else { return }
+        glass.releaseResources()
+        if glass.frame != .zero { glass.frame = .zero }
     }
 
     func resetForReuse() {
+        releaseGen &+= 1
         pointerInside = false
         adding = false
         complete = false
@@ -435,6 +555,10 @@ final class PosterActionButton: NSButton {
         CATransaction.setDisableActions(true)
         symbol.removeAllAnimations()
         tint.removeAllAnimations()
+        glass.layer?.removeAllAnimations()
+        glass.layer?.opacity = 0
+        glass.releaseResources()
+        if glass.frame != .zero { glass.frame = .zero }
         symbol.sublayers = nil
         symbol.opacity = 0
         tint.opacity = 0
@@ -445,6 +569,7 @@ final class PosterActionButton: NSButton {
 
 private final class StorePoster: NSCollectionViewItem, HoverPoster {
     var coverFrame: NSRect { overlay.frame }
+    var hoverCursor: NSCursor? { overlay.posterCursor }
     func setHovered(_ active: Bool) { overlay.setHovered(active) }
     private final class Tile: NSView {
         override var isFlipped: Bool { true }
@@ -466,6 +591,7 @@ private final class StorePoster: NSCollectionViewItem, HoverPoster {
             field.maximumNumberOfLines = 1
             field.lineBreakMode = .byTruncatingTail
         }
+        overlay.artwork = artwork
         overlay.target = self
         overlay.action = #selector(performAction)
         placeholder.image = NSImage(systemSymbolName: "gamecontroller", accessibilityDescription: nil)
@@ -489,8 +615,29 @@ private final class StorePoster: NSCollectionViewItem, HoverPoster {
         details.frame = NSRect(x: -1, y: h + 28, width: w + 2, height: 17)
     }
 
+    private var sampleKeyID: Int = 0
+    func sample(in context: CGContext, at rect: NSRect, scale: CGFloat) -> Bool {
+        guard rect.width > 0, rect.height > 0 else { return false }
+        let cover = artwork.isHidden ? nil : artwork.currentCGImage
+        let dim: CGFloat = overlay.isShowingOverlay ? 0.32 : 0
+        return PosterBackdropCache.drawTile(
+            in: context,
+            dest: rect,
+            scale: scale,
+            appearance: view.effectiveAppearance,
+            cacheID: sampleKeyID > 0 ? sampleKeyID : nil,
+            cover: cover,
+            aspectFill: !artwork.isHidden && artwork.hasFullCover,
+            dimAlpha: dim,
+            title: name.stringValue,
+            titleBold: false,
+            subtitle: details.stringValue
+        )
+    }
+
     func show(_ game: StorePosterGrid.Game) {
         _ = view
+        sampleKeyID = game.id ?? 0
         name.stringValue = game.name
         updateAction(game)
         stopLoading()
@@ -517,6 +664,7 @@ private final class StorePoster: NSCollectionViewItem, HoverPoster {
         artwork.cancel()
         artwork.isHidden = true
         placeholder.isHidden = false
+        overlay.releaseGlassIfHidden()
     }
 
     override func prepareForReuse() {

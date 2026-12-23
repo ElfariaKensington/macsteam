@@ -155,7 +155,7 @@ enum AchievementCatalog {
 final class AchievementRowCell: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("macsteam-achievement-row")
 
-    let checkbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    let checkbox = GlassButton(checkboxWithTitle: "", target: nil, action: nil)
     private let titleLabel = NSTextField(labelWithString: "")
     private let detailLabel = NSTextField(labelWithString: "")
 
@@ -176,6 +176,7 @@ final class AchievementRowCell: NSTableCellView {
         detailLabel.lineBreakMode = .byTruncatingTail
         detailLabel.maximumNumberOfLines = 1
 
+        checkbox.glassKind = 4
         addSubview(checkbox)
         addSubview(titleLabel)
         addSubview(detailLabel)
@@ -242,7 +243,7 @@ final class AchievementPicker: NSObject, NSTableViewDataSource, NSTableViewDeleg
     private let empty = NSTextField(labelWithString: "No matching achievements")
     private var selected: Set<String>
     private let countLabel = NSTextField(labelWithString: "")
-    private let uploadCheckbox = NSButton(
+    private let uploadCheckbox = GlassButton(
         checkboxWithTitle: "Upload to Steam profile (owned games only)",
         target: nil, action: nil)
     private let tableView = NSTableView()
@@ -253,6 +254,7 @@ final class AchievementPicker: NSObject, NSTableViewDataSource, NSTableViewDeleg
         self.selected = selected
         view = NSView()
         super.init()
+        uploadCheckbox.glassKind = 4
 
         let scroll = makeScrollView()
         scroll.automaticallyAdjustsContentInsets = false
@@ -288,9 +290,9 @@ final class AchievementPicker: NSObject, NSTableViewDataSource, NSTableViewDeleg
         search.setAccessibilityLabel("Search achievements")
         search.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         search.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let selectAll = NSButton(title: "All", target: self, action: #selector(selectAll))
+        let selectAll = GlassButton(title: "All", target: self, action: #selector(selectAll))
         selectAll.applyCapsuleStyle()
-        let selectNone = NSButton(title: "None", target: self, action: #selector(selectNone))
+        let selectNone = GlassButton(title: "None", target: self, action: #selector(selectNone))
         selectNone.applyCapsuleStyle()
         countLabel.alignment = .right
         countLabel.font = .systemFont(ofSize: 12, weight: .medium)
