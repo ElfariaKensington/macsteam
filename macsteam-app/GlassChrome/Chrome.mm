@@ -2,9 +2,42 @@
 #include "Navigation.hpp"
 #include "Segment.hpp"
 #include "Contrast.hpp"
+#import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 using namespace lg;
 using macsteam::Navigation;
+
+// Keep a bounded set of uploads. The renderer samples these on its shared
+// queue, so a texture cannot be refilled until its backdrop pass finishes.
+struct ArtworkSurface final : NativeImageSurface {
+    id<MTLTexture> texture;
+    std::atomic<bool> available{true};
+    explicit ArtworkSurface(id<MTLTexture> value) : texture(value) {}
+    void* metalTexture() const override { return (__bridge void*)texture; }
+};
+
+struct ArtworkUploads {
+    std::array<std::shared_ptr<ArtworkSurface>,2> slots;
+    std::shared_ptr<ArtworkSurface> upload(const uint8_t* data,int width,int height,size_t stride) {
+        for(auto& slot:slots) {
+            if(slot && !slot->available.load())continue;
+            if(!slot || slot->texture.width!=width || slot->texture.height!=height) {
+                auto device=(__bridge id<MTLDevice>)sharedMetalDeviceHandle();
+                auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                          width:width height:height mipmapped:NO];
+                desc.usage=MTLTextureUsageShaderRead;
+                desc.storageMode=MTLStorageModeShared;
+                auto texture=[device newTextureWithDescriptor:desc];
+                if(!texture)return {};
+                slot=std::make_shared<ArtworkSurface>(texture);
+            }
+            [slot->texture replaceRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0
+                              withBytes:data bytesPerRow:stride];
+            return slot;
+        }
+        return {};
+    }
+};
 
 static Image image(CGImageRef source) {
     if (!source) return {};
@@ -46,6 +79,7 @@ static void prism(GlassCmdGPU &g,bool dark,bool tinted=false){
 struct WindowChrome {
     Navigation nav;
     Image toolbarStrip, icon;
+    ArtworkUploads uploads;
     float stripPtH = 0;
     std::array<macsteam::Contrast,16> ink;
     MSLayout old{};
@@ -98,10 +132,12 @@ struct MSChrome {
 };
 MSChrome *msCreate(void *layer){
     auto state=std::make_unique<MSChrome>();
-    state->renderer.init(layer,2);
+    if (!state->renderer.init(layer,2)) return nullptr;
+    state->renderer.setDarkBevel(1.6f,.03f,.03f);
     state->layer=layer;
     state->ctx.custom=&state->style;
     state->ctx.showButtonFocusRings=false;
+    state->ctx.retainInactiveGlass=true;
     state->window.cornerRadius=36;
     auto &lights=state->window.trafficLights;
     lights.spacing=23;
@@ -109,6 +145,12 @@ MSChrome *msCreate(void *layer){
     return state.release();
 }
 void msDestroy(MSChrome *state){delete state;}
+
+void msReleaseScratch(MSChrome *state) {
+    if(!state)return;
+    state->renderer.releaseTransientResources();
+    if(state->win)state->win->uploads={};
+}
 
 int msInput(MSChrome *s,int type,float x,float y){
     static const InputEvent::Type kinds[]={InputEvent::MouseMove,InputEvent::MouseDown,
@@ -175,7 +217,7 @@ int msMoving(MSChrome *s){
     };
     bool actionsMoving=false;
     for(int i=1;i<=8;++i){
-        if(w.actions[i].frame.w>0 && w.actions[i].moving()){
+        if(w.actions[i].frame.w>0 && w.actions[i].needsAnimation()){
             actionsMoving=true;
             break;
         }
@@ -205,10 +247,13 @@ void msDraw(MSChrome *s,MSLayout l,CGContextRef art,CGImageRef icon,const char *
     DrawList out;
     out.popupFrame={0,0,l.width,l.height};
     if(resize || art || l.dark!=old.dark || l.apps!=old.apps) {
+        Image background;
+        std::shared_ptr<ArtworkSurface> upload;
+        float backgroundHeight = 0;
         if(!l.apps){
             w.toolbarStrip={};
+            w.uploads={};
             w.stripPtH=0;
-            renderer.setBackdropPixels(nullptr,0,0,0,l.width,l.height,0.f,l.dark);
         } else if(art){
             int width=int(CGBitmapContextGetWidth(art)),height=int(CGBitmapContextGetHeight(art));
             auto stride=CGBitmapContextGetBytesPerRow(art);
@@ -222,13 +267,29 @@ void msDraw(MSChrome *s,MSLayout l,CGContextRef art,CGImageRef icon,const char *
             else
                 w.toolbarStrip=Image::fromPixels(width,stripRows,stripPixels,PixelFormat::PremultipliedRGBA8,stride);
             w.stripPtH=bScale>0.f?float(stripRows)/bScale:float(stripRows);
-            renderer.setBackdropPixels(data,width,height,stride,l.width,l.height,heroPtH,l.dark);
+            if(stripRows==height) {
+                background=w.toolbarStrip;
+                w.uploads={};
+            } else {
+                upload=w.uploads.upload(data,width,height,stride);
+                background=upload ? Image::fromNativeSurface(width,height,upload) :
+                    Image::fromPixels(width,height,std::span(data,stride*height),PixelFormat::PremultipliedRGBA8,stride);
+            }
+            backgroundHeight=heroPtH;
         } else if(w.toolbarStrip){
-            auto px=w.toolbarStrip.pixels();
-            renderer.setBackdropPixels(px.data(),w.toolbarStrip.width(),w.toolbarStrip.height(),
-                                       size_t(w.toolbarStrip.width())*4,l.width,l.height,w.stripPtH,l.dark);
-        } else {
-            renderer.setBackdropPixels(nullptr,0,0,0,l.width,l.height,0.f,l.dark);
+            background=w.toolbarStrip;
+            backgroundHeight=w.stripPtH;
+        }
+        if(!renderer.setPopupBackdrop(Vec4::hex(l.dark?0x1e1e1e:0xffffff),background,
+                                      {0,0,l.width,backgroundHeight}))return;
+        // A completion marker on the same queue protects each upload from
+        // reuse while the GPU is reading it, without blocking the UI thread.
+        if(upload){
+            auto queue=(__bridge id<MTLCommandQueue>)sharedMetalCommandQueueHandle();
+            auto fence=[queue commandBuffer];
+            upload->available.store(false);
+            [fence addCompletedHandler:^(id<MTLCommandBuffer>){ upload->available.store(true); }];
+            [fence commit];
         }
     }
     const float backdropScale=(w.toolbarStrip && w.stripPtH>1.f)?float(w.toolbarStrip.height())/w.stripPtH:1.f;
@@ -413,16 +474,16 @@ int msWidgetMoving(MSChrome *s,int kind){
     case 1:
     case 6:
     case 7: return 0;
-    case 2: return s->toggle.moving();
-    case 3: return s->slider.moving();
-    case 4: return s->check.moving();
+    case 2: return s->toggle.needsAnimation();
+    case 3: return s->slider.needsAnimation();
+    case 4: return s->check.isAnimating();
     case 5: {
         auto moving=[](const Spring1D &sp){
             return std::abs(sp.value-sp.target)>.002f || std::abs(sp.velocity)>.02f;
         };
         return moving(s->searchHover) || moving(s->searchPress) || moving(s->searchScale);
     }
-    default: return s->button.moving();
+    default: return s->button.needsAnimation();
     }
 }
 float msControlEvent(MSChrome *s,int kind,int type,float x,float y,int key){
@@ -500,19 +561,8 @@ void msWidget(MSChrome *s,MSWidget w,const char *title,CGImageRef backdrop){
             s->widgetBackdrop=image(backdrop);
         }
         renderer.resize(roundf(w.w*w.scale),roundf(w.h*w.scale),w.scale);
-        if(!s->widgetBackdrop){
-            renderer.setSolidBackdrop(w.dark);
-        }else{
-            DrawList scene;
-            scene.popupTarget=&out;
-            scene.backdrop.viewportW=w.w;
-            scene.backdrop.viewportH=w.h;
-            scene.backdrop.darkMode=w.dark;
-            scene.backdrop.style=uint32_t(BackdropStyle::PureSurface);
-            scene.backdropRects.push_back(makeRectCmd(ctx,out.popupFrame,0,Vec4::hex(w.dark?0x1e1e20:0xffffff)));
-            scene.drawImage(s->widgetBackdrop,out.popupFrame,{.layer=ImageLayer::Backdrop,.scale=ImageScale::Fill});
-            if(!renderer.renderImmediate(scene))return;
-        }
+        if(!renderer.setPopupBackdrop(Vec4::hex(w.dark?0x1e1e20:0xffffff),s->widgetBackdrop,
+                                      out.popupFrame,ImageScale::Fill))return;
     }
     auto tc=themeFor(ctx);
     tc.accentBlue={w.red,w.green,w.blue,1};
@@ -533,7 +583,20 @@ void msWidget(MSChrome *s,MSWidget w,const char *title,CGImageRef backdrop){
             panel.fillColor=w.dark?Vec4::rgba(.03f,.032f,.04f,.30f):Vec4::rgba(.98f,.985f,1.f,.69f);
             panel.shadowAlpha=0;
         }
-        else out.glassMain.push_back(makeGlassCmd(ctx,box,21,GlassVariant::Menu));
+        else {
+            auto menu=makeGlassCmd(ctx,box,21,GlassVariant::Menu);
+            menu.refractionHeight=11.f;
+            menu.saturation=w.dark?1.28f:1.24f;
+            menu.faceWhite=w.dark?.58f:1.f;
+            menu.faceBlack=w.dark?0.f:.18f;
+            menu.maxLuma=w.dark?.36f:.99f;
+            menu.rimHighlightAmount=w.dark?.68f:.78f;
+            menu.bleedAmount=.14f;
+            menu.shadowBlur=24.f;
+            menu.shadowAlpha=w.dark?.36f:.11f;
+            menu.fillColor=w.dark?Vec4::rgba(.03f,.032f,.04f,.28f):Vec4::rgba(.985f,.985f,.995f,.36f);
+            out.glassMain.push_back(menu);
+        }
         break;
     }
     case 2: {

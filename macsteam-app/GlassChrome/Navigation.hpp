@@ -39,6 +39,7 @@ struct Navigation {
         row(Settings,"Settings","gearshape",34);
         config.selection.mode=SidebarSelectionConfig::Mode::LiquidGlassBubble;
         config.selection.cornerRadius=-1;
+        config.selection.tintFollowsBubble=true;
         config.selection.pressColor=Vec4{};
     }
     void arrange(lg::Rect surface) {

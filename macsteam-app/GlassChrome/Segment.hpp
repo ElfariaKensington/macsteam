@@ -6,6 +6,10 @@ namespace macsteam {
 // SegmentedControl owns capture and commits, including outside releases.
 struct Segment {
     lg::SegmentedControl control;
+    Segment() {
+        control.tracksOutside = true;
+        control.continuous = false;
+    }
     lg::Spring1D position{0,.28f,.72f}, lift{0,.42f,.82f};
     int selection=-1;
     int input(const lg::InputEvent &event) {
@@ -13,21 +17,20 @@ struct Segment {
         control.onCommit=[&](int value){result=value;};
         control.input(event);
         control.onCommit={};
-        if(control.state().pressed){
+        if(control.state().pressed && (event.type==lg::InputEvent::MouseMove || event.type==lg::InputEvent::MouseDown)){
             auto r=control.frame;
             position.target=lg::clampf((event.x-r.x-4)/std::max(1.f,(r.w-8)/2)-.5f,0,1);
-        } else position.target=control.value();
+        } else if(!control.state().pressed) position.target=control.value();
         return result;
     }
     bool moving()const{
-        return control.state().pressed || position.value!=position.target || lift.value!=0;
+        return position.moving() || lift.moving() || lift.target!=float(control.state().pressed);
     }
     void draw(lg::ElementContext ctx,lg::DrawList &out,lg::Rect box,
               const std::vector<std::string>& names,int selected,float dt,bool reduced,bool artwork,float reveal=1){
         using namespace lg;
         control.labels=names;
         control.frame=box;
-        control.continuous=false;
         if(selection!=selected){
             if(selection<0)position.snap(selected);
             control.setValue(selected);

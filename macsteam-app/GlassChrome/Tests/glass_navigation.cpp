@@ -1,4 +1,4 @@
-// clang++ -std=c++20 -Imacsteam-app/GlassChrome/lg macsteam-app/GlassChrome/Tests/glass_navigation.cpp -o /tmp/glass-navigation
+// clang++ -std=c++20 -Imacsteam-app/.build/checkouts/LiquidGlassCPP/src macsteam-app/GlassChrome/Tests/glass_navigation.cpp -o /tmp/glass-navigation
 #include "../Navigation.hpp"
 #include "../Segment.hpp"
 #include "../Contrast.hpp"
@@ -95,26 +95,42 @@ int main() {
         Segment tab;
         tab.control.frame={10,16,width,36};
         tab.control.labels={"A","B"};
+        DrawList initial;
+        tab.draw({},initial,tab.control.frame,{"A","B"},0,1.f/120,false,false);
         tab.input({InputEvent::MouseDown,35,34});
         tab.input({InputEvent::MouseMove,10+width/2,34});
         assert(tab.control.state().pressed && std::abs(tab.position.target-.5f)<.001f);
+        DrawList frame;
+        for(int i=0;i<300;++i) {
+            frame.clear();
+            tab.draw({},frame,tab.control.frame,{"A","B"},0,1.f/120,false,false);
+        }
+        assert(!tab.moving() && tab.control.state().pressed);
+        tab.input({InputEvent::MouseMove,width,34});
+        assert(tab.moving());
         tab.input({InputEvent::Cancel});
         assert(!tab.control.state().pressed && tab.position.target==0);
         tab.input({InputEvent::MouseDown,35,34});
         assert(tab.input({InputEvent::MouseUp,width,34})==1);
         tab.input({InputEvent::MouseDown,35,34});
         assert(tab.input({InputEvent::MouseUp,35,66})==-1 && tab.control.value()==1);
+        tab.input({InputEvent::MouseDown,width,34});
+        assert(tab.input({InputEvent::MouseMove,35,66})==-1 && tab.position.target==0);
+        assert(tab.input({InputEvent::MouseUp,35,66})==0 && tab.control.value()==0);
+        tab.input({InputEvent::MouseDown,35,34});
+        tab.input({InputEvent::MouseMove,width+50,4});
+        assert(tab.input({InputEvent::MouseUp,width+50,4})==1);
     }
 
     Switch toggle;
     toggle.frame={8,5,54,24};
     toggle.animated=true;
     toggle.continuous=false;
-    assert(!toggle.moving());
+    assert(!toggle.needsAnimation());
     int changes=0;
     toggle.onChange=[&](bool){++changes;};
     toggle.input({InputEvent::MouseDown,12,16});
-    assert(toggle.moving());
+    assert(toggle.needsAnimation());
     toggle.input({InputEvent::MouseMove,53,16});
     assert(toggle.value() && toggle.state().pressed && changes==0);
     toggle.input({InputEvent::FocusLost});
@@ -124,14 +140,15 @@ int main() {
     toggle.input({InputEvent::MouseUp,53,16});
     assert(toggle.value() && changes==1);
     for(int i=0;i<180;i++)toggle.tick(1.f/120.f);
-    assert(!toggle.moving());
+    assert(!toggle.needsAnimation());
 
     GlassButton button;
     button.frame={10,10,44,38};
-    assert(!button.moving());
+    assert(!button.needsAnimation());
     button.config.onClick=[&]{++changes;};
     button.input({InputEvent::MouseDown,22,20});
-    assert(button.state().pressed && button.moving());
+    button.tick(1.f/120.f);
+    assert(button.state().pressed && button.needsAnimation());
     button.input({InputEvent::MouseMove,90,20});
     assert(!button.state().pressed);
     button.input({InputEvent::MouseMove,20,20});
@@ -140,5 +157,5 @@ int main() {
     assert(changes==2 && !button.state().pressed);
     button.input({InputEvent::MouseMove,-10,-10});
     for(int i=0;i<180;i++)button.tick(1.f/120.f);
-    assert(!button.moving());
+    assert(!button.needsAnimation());
 }

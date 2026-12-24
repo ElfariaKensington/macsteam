@@ -486,6 +486,7 @@ final class GlassChromeView: NSView {
             }
         } else {
             clockLink?(false)
+            if !scrolling { msReleaseScratch(renderer) }
         }
     }
     override func updateTrackingAreas() {

@@ -25,6 +25,7 @@ cp ".build/release/AchievementUploader" "$APP/Contents/MacOS/AchievementUploader
 install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/$BIN_NAME"
 cp "$ICON_SRC" "$APP/Contents/Resources/AppIcon.icns"
 cp -R ".build/release/MacsteamApp_MacsteamApp.bundle" "$APP/Contents/Resources/"
+cp -R ".build/release/LiquidGlassCPP_LiquidGlassMetal.bundle" "$APP/Contents/Resources/"
 
 RES_BUNDLE=".build/release/${BIN_NAME}_${BIN_NAME}.bundle"
 if [ -d "$RES_BUNDLE" ]; then

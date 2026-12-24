@@ -11,6 +11,7 @@ typedef struct {
 } MSLayout;
 MSChrome *msCreate(void *layer);
 void msDestroy(MSChrome *);
+void msReleaseScratch(MSChrome *);
 void msDraw(MSChrome *, MSLayout, CGContextRef updatedBackdrop, CGImageRef icon, const char *version, float dt);
 int msInput(MSChrome *, int type, float x, float y);
 int msSearchInk(MSChrome *);
