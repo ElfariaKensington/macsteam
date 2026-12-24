@@ -392,8 +392,8 @@ static void sx_init(void) {
 
     start_hubcap_bridge();
     remove_crash_sentinel();
-    // Steam UI patches are served in memory by Steam Helper (hook_steamui.c); this only
-    // undoes the on-disk edits older macsteam builds made.
+    // Steam UI web patches run at runtime via the CDP bridge (steamui-patches.js);
+    // this only undoes the on-disk edits older macsteam builds made.
     sx_steamui_restore_disk();
 
     SX_LOG("macsteam loaded into %s (pid %d)", getprogname(), getpid());

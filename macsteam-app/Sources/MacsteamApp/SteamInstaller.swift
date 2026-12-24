@@ -92,6 +92,12 @@ enum SteamInstaller {
         try adhocSign(Paths.steamApp)
 
         try writeUpdateBlock()
+        try? HubcapStoreBridge.enableCEFDebugging(in: Paths.innerClientMacOS)
+        if let executable = Bundle.main.executableURL {
+            try? Paths.ensureDir(Paths.configDir)
+            try? executable.path.write(to: Paths.configDir.appendingPathComponent("hubcap-bridge.path"),
+                                       atomically: true, encoding: .utf8)
+        }
 
         registerBundle()
     }

@@ -6,6 +6,7 @@
 Tests/**
 !Tests/MacsteamAppTests/
 !Tests/MacsteamAppTests/AchievementProgressTests.swift
+!Tests/MacsteamAppTests/SteamUIWebPatchTests.swift
 *.xcworkspace/
 xcuserdata/
 **/xcuserdata/

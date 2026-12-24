@@ -11,7 +11,11 @@ var targets: [Target] = [
         name: "MacsteamApp",
         dependencies: ["Sparkle", "GlassChrome"],
         path: "Sources/MacsteamApp",
-        resources: [.copy("Resources/hubcap-store.js"), .copy("Resources/properties.js")]
+        resources: [
+            .copy("Resources/hubcap-store.js"),
+            .copy("Resources/properties.js"),
+            .copy("Resources/steamui-patches.js")
+        ]
     )
 ]
 

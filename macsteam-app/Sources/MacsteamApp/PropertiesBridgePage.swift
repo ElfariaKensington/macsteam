@@ -83,6 +83,11 @@ final class PropertiesBridgePage {
     }
 
     private static func bundledScript() -> URL? {
+        if let bundleDir = Bundle.main.resourceURL?.appendingPathComponent("MacsteamApp_MacsteamApp.bundle"),
+           let bundle = Bundle(url: bundleDir),
+           let url = bundle.url(forResource: "properties", withExtension: "js") {
+            return url
+        }
         let bundled = Bundle.main.resourceURL?
             .appendingPathComponent("MacsteamApp_MacsteamApp.bundle/properties.js")
         if let bundled, FileManager.default.fileExists(atPath: bundled.path) { return bundled }

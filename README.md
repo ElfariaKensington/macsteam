@@ -27,14 +27,12 @@ macsteam also hides the "From the library of…" row (including the lender
 avatar/status) and the legacy library-sharing retirement notice. It only changes
 the UI; sharing permissions are unaffected.
 
-All Steam UI changes (these rows, the What's New shelf and the Cloud error option
-below) are applied in memory as Steam Helper reads `steamui/`; Steam's files on
-disk are never modified, so a Steam update cannot conflict with them and Steam's
-file checks see the shipped bundle. Rows are hidden with a CSS rule on Steam's
-CSS-module names (`SharedLibrary`, `OldSharingWarning`, `LibraryHomeWhatsNew`,
-`UpdatesContainer`), which survive Steam's per-build minification. If a name or
-the Cloud anchors stop matching, that one change is skipped and logged; the rest
-still apply. On first launch after upgrading, macsteam restores any files older
+All Steam UI changes (these rows, the What's New shelf, the Cloud error option
+below, Store cards, and the Properties Achievements tab) run at runtime inside
+Steam's live CEF context over CDP (`steamui-patches.js`, `hubcap-store.js`,
+`properties.js`). Steam's `steamui/` files are never modified on disk or parsed
+from minified JS/CSS bundles, so Steam client updates and bundler changes cannot
+break them. On first launch after upgrading, macsteam restores any files older
 versions edited on disk and deletes their `sp.js.macsteam-cloud.*` recovery copies.
 
 ## macSteam Config
@@ -49,8 +47,10 @@ using Steam’s “play anyway” action, without choosing local or remote saves
 after changing it; turning it off shows the original UI again. The config key is
 `HideCloudErrors: yes` (or `no`).
 
-The Cloud patch discovers render functions and callbacks from semantic UI names;
-it does not depend on minified variable names or CSS hashes.
+The Cloud patch hooks Steam's live runtime stores, notification tray/toast filter,
+`SteamClient.Apps` game-action requests, and localized DOM labels; it never parses
+minified bundles or CSS hashes, and toggling settings applies live without
+restarting Steam.
 
 Regression check against Valve's current bundle (also run by `steam_compat.py` in CI):
 ```bash

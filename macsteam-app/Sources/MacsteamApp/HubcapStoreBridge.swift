@@ -11,8 +11,10 @@ final class HubcapStoreBridge {
     private var propertiesPages: [String: PropertiesBridgePage] = [:]
     private let sharedAchBridge = SharedContextAchievementBridge()
     private let steamQCAchBridge = SteamQueryCacheAchievementBridge()
+    private let steamUIWebPatchBridge = SteamUIWebPatchBridge()
     private var bridgeSyncInFlight = false
     private var lastBridgeSync = Date.distantPast
+    private var lastSharedTargetID: String?
     private let launchNonce: String
     private var lockFD: Int32 = -1
 
@@ -54,7 +56,7 @@ final class HubcapStoreBridge {
         }
     }
 
-    static func enableCEFDebugging(in clientDirectory: URL) throws {
+    nonisolated static func enableCEFDebugging(in clientDirectory: URL) throws {
         // Steam resolves this marker relative to the unbundled client's working
         // directory, not its Application Support data root.
         var isDirectory: ObjCBool = false
@@ -128,13 +130,16 @@ final class HubcapStoreBridge {
                 // here delayed attaching to newly opened properties windows.
                 let sharedJob = sharedEndpoint
                 let steamJob = steamEndpoint
-                let syncDue = Date().timeIntervalSince(lastBridgeSync) >= 1.5
+                let sharedChanged = sharedJob?.0 != lastSharedTargetID
+                let syncDue = sharedChanged || Date().timeIntervalSince(lastBridgeSync) >= 1.5
                 if syncDue, !bridgeSyncInFlight, sharedJob != nil || steamJob != nil {
                     bridgeSyncInFlight = true
                     lastBridgeSync = Date()
+                    if let (id, _) = sharedJob { lastSharedTargetID = id }
                     Task { @MainActor [weak self] in
                         guard let self else { return }
                         if let (id, url) = sharedJob {
+                            await self.steamUIWebPatchBridge.sync(targetID: id, endpoint: url, session: self.session)
                             await self.sharedAchBridge.sync(targetID: id, endpoint: url, session: self.session)
                         }
                         if let (id, url) = steamJob {
@@ -277,8 +282,10 @@ private final class HubcapStorePage {
                 topFrame = ((tree["frameTree"] as? [String: Any])?["frame"] as? [String: Any])?["id"] as? String ?? ""
                 _ = try await call("Runtime.enable")
                 _ = try await call("Runtime.addBinding", ["name": "macsteamHubcap"])
+                let bundleDir = Bundle.main.resourceURL?.appendingPathComponent("MacsteamApp_MacsteamApp.bundle")
                 let bundled = Bundle.main.resourceURL?.appendingPathComponent("MacsteamApp_MacsteamApp.bundle/hubcap-store.js")
-                var file = bundled.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+                var file = bundleDir.flatMap { Bundle(url: $0)?.url(forResource: "hubcap-store", withExtension: "js") }
+                    ?? bundled.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
                     ?? Bundle.main.url(forResource: "hubcap-store", withExtension: "js")
                 #if SWIFT_PACKAGE
                 if file == nil { file = Bundle.module.url(forResource: "hubcap-store", withExtension: "js") }

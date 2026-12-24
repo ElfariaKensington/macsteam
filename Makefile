@@ -10,7 +10,7 @@ CFLAGS   := -arch $(ARCH) -mmacosx-version-min=$(MIN_VER) \
 LDFLAGS  := -arch $(ARCH) -mmacosx-version-min=$(MIN_VER) \
             -dynamiclib -install_name @rpath/macsteam.dylib
 
-FRAMEWORKS := -framework CoreFoundation -framework CFNetwork -framework JavaScriptCore
+FRAMEWORKS := -framework CoreFoundation -framework CFNetwork
 
 DOBBY_REV := 5dfc8546954ce3b3198132ab13fddb89ee92cdd7
 DOBBY_DIR := build
@@ -55,9 +55,6 @@ SRCS := src/core/loader.c \
         src/hooks/hook_relaunch.c \
         src/hooks/hook_stats.c \
         src/hooks/hook_ticket.c \
-        src/hooks/hook_steamui.c \
-        src/hooks/steamui_css.c \
-        src/hooks/steamui_cloud.c \
         src/hooks/steamui_restore.c \
         src/onlinefix/onlinefix.c \
         src/onlinefix/session.c \
@@ -92,11 +89,6 @@ $(TARGET): $(ARM64_DYLIB) $(X86_STUB)
 	@echo "==> Built: $@"
 
 $(OBJS): | $(DOBBY_STAMP)
-$(OUT_DIR)/src/hooks/steamui_cloud.o: $(OUT_DIR)/cloud_errors_js.inc
-
-$(OUT_DIR)/cloud_errors_js.inc: src/hooks/cloud_errors.js
-	@mkdir -p $(dir $@)
-	xxd -i < $< > $@
 
 $(OUT_DIR)/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -172,15 +164,9 @@ $(ANCHOR_PROBE_BIN): $(ANCHOR_PROBE_SRC) src/resolver/anchor.c src/core/macho.c 
 	$(CC) -std=c17 -Wall -Wextra -Isrc -o $@ $(ANCHOR_PROBE_SRC) src/util/log.c src/util/file.c
 	@echo "==> Built probe: $@"
 
-.PHONY: test-license
-# Runs the CSS-key resolver and hide rule against a real steamui folder:
-#   make test-steamui STEAMUI_DIR=~/Library/Application\ Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamui
-test-steamui: $(OUT_DIR)/tests/steamui_probe
-	@$(OUT_DIR)/tests/steamui_probe $(if $(STEAMUI_DIR),"$(STEAMUI_DIR)")
-
-$(OUT_DIR)/tests/steamui_probe: tests/steamui_probe.c src/hooks/steamui_css.c src/hooks/steamui.h src/util/log.c src/util/file.c
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -o $@ tests/steamui_probe.c src/hooks/steamui_css.c src/util/log.c src/util/file.c
+.PHONY: test-license test-steamui
+test-steamui:
+	@node scripts/tests/steamui_web_patches.cjs
 
 test-license: $(OUT_DIR)/tests/license_probe
 	@$(OUT_DIR)/tests/license_probe
