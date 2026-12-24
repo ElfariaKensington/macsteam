@@ -880,6 +880,257 @@ static int restore_disabled(const sx_config_t *cfg, int *state_dirty, int startu
     return touched;
 }
 
+// Apply locally-locked achievement overrides (achievement-locked.json) to both
+// the restore snapshot (so restore_disabled never resurrects locked bits) and
+// the on-disk UserGameStats_<acct>_<app>.bin cache files.
+static const char *skip_ws(const char *p, const char *end) {
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    return p;
+}
+
+static const char *parse_json_str(const char *p, const char *end, char *out, size_t outsz) {
+    p = skip_ws(p, end);
+    if (p >= end || *p != '"') return NULL;
+    p++;
+    size_t n = 0;
+    while (p < end && *p != '"') {
+        char c = *p++;
+        if (c == '\\' && p < end) c = *p++;
+        if (n + 1 < outsz) out[n++] = c;
+    }
+    if (p >= end || *p != '"') return NULL;
+    out[n] = '\0';
+    return p + 1;
+}
+
+typedef struct {
+    uint32_t stat_id;
+    uint32_t mask;
+} locked_stat_t;
+
+static void collect_locked_masks_from_schema(const sx_bkv_node_t *schema,
+                                             const sx_config_t *cfg,
+                                             int app_id,
+                                             char names[][128], int name_count,
+                                             locked_stat_t *out, int *out_count, int max_out) {
+    *out_count = 0;
+    const sx_bkv_node_t *stats_node = sx_bkv_child(schema, "stats");
+    if (!stats_node || stats_node->type != SX_BKV_SECTION) return;
+
+    const sx_ach_app_t *sel = cfg ? sx_config_achievement_app((sx_config_t *)cfg, app_id) : NULL;
+    for (const sx_bkv_node_t *st = stats_node->child; st; st = st->next) {
+        if (st->type != SX_BKV_SECTION) continue;
+        uint32_t stat_id = 0;
+        if (!name_u32(st->name, &stat_id)) continue;
+        const sx_bkv_node_t *bits_node = sx_bkv_child(st, "bits");
+        if (!bits_node || bits_node->type != SX_BKV_SECTION) continue;
+
+        uint32_t mask = 0;
+        for (const sx_bkv_node_t *b = bits_node->child; b; b = b->next) {
+            if (b->type != SX_BKV_SECTION) continue;
+            uint32_t bit = 0;
+            if (!name_u32(b->name, &bit) || bit >= SX_ACH_MAX_BITS) continue;
+            const sx_bkv_node_t *nm = sx_bkv_child(b, "name");
+            if (!nm || nm->type != SX_BKV_STRING || !nm->v.str) continue;
+
+            // If currently selected for unlock in config, do not lock it.
+            if (sel) {
+                if (sel->all) continue;
+                int want_unlock = 0;
+                for (int k = 0; k < sel->id_count; k++) {
+                    if (strcmp(sel->ids[k], nm->v.str) == 0) { want_unlock = 1; break; }
+                }
+                if (want_unlock) continue;
+            }
+
+            for (int k = 0; k < name_count; k++) {
+                if (strcmp(names[k], nm->v.str) == 0) {
+                    mask |= (1u << bit);
+                    break;
+                }
+            }
+        }
+        if (mask && *out_count < max_out) {
+            out[*out_count].stat_id = stat_id;
+            out[*out_count].mask = mask;
+            (*out_count)++;
+        }
+    }
+}
+
+static void clear_orig_bits(sx_ach_orig_t *orig, uint32_t mask, int *dirty) {
+    if (!orig || !mask) return;
+    uint32_t cur = orig->present ? (uint32_t)orig->data : 0;
+    if (cur & mask) {
+        orig->data = (int32_t)(cur & ~mask);
+        *dirty = 1;
+    }
+    int write = 0;
+    for (int i = 0; i < orig->time_count; i++) {
+        int bit = orig->times[i].bit;
+        if (bit >= 0 && bit < SX_ACH_MAX_BITS && (mask & (1u << (unsigned)bit))) {
+            *dirty = 1;
+            continue;
+        }
+        orig->times[write++] = orig->times[i];
+    }
+    orig->time_count = write;
+}
+
+static int clear_cache_file_bits(const char *path, const locked_stat_t *locks, int lock_count) {
+    size_t len = 0;
+    uint8_t *blob = sx_slurp_file(path, &len);
+    if (!blob) return 0;
+    sx_bkv_node_t *root = sx_bkv_parse(blob, len);
+    if (!root || strcmp(root->name, "cache") != 0) {
+        sx_bkv_free(root);
+        free(blob);
+        return 0;
+    }
+    int changed = 0;
+    for (int i = 0; i < lock_count; i++) {
+        char skey[16];
+        stat_key(locks[i].stat_id, skey, sizeof(skey));
+        sx_bkv_node_t *st = sx_bkv_child(root, skey);
+        if (!st || st->type != SX_BKV_SECTION) continue;
+        sx_bkv_node_t *dn = sx_bkv_child(st, "data");
+        if (dn && dn->type == SX_BKV_INT) {
+            uint32_t cur = (uint32_t)dn->v.i32;
+            if (cur & locks[i].mask) {
+                dn->v.i32 = (int32_t)(cur & ~locks[i].mask);
+                changed = 1;
+            }
+        }
+        sx_bkv_node_t *times = sx_bkv_child(st, "AchievementTimes");
+        if (times && times->type == SX_BKV_SECTION) {
+            for (unsigned bit = 0; bit < SX_ACH_MAX_BITS; bit++) {
+                if (!(locks[i].mask & (1u << bit))) continue;
+                char bkey[16];
+                snprintf(bkey, sizeof(bkey), "%u", bit);
+                if (sx_bkv_child(times, bkey)) {
+                    sx_bkv_remove(times, bkey);
+                    changed = 1;
+                }
+            }
+        }
+    }
+    if (changed) {
+        if (sx_bkv_write_file_atomic(path, root) == 0)
+            SX_LOG("[achievements] cleared locked achievement bit(s) in %s", path);
+    }
+    sx_bkv_free(root);
+    free(blob);
+    return changed;
+}
+
+static void apply_locked_overrides(const sx_config_t *cfg, int only_app, int *state_dirty) {
+    const char *home = sx_resolve_home();
+    if (!home) return;
+    char lpath[1024];
+    sx_macsteam_support_path(lpath, sizeof(lpath), home, "achievement-locked.json");
+    size_t len = 0;
+    uint8_t *raw = sx_slurp_file(lpath, &len);
+    if (!raw || len == 0) { free(raw); return; }
+
+    const char *p = (const char *)raw;
+    const char *end = p + len;
+    p = skip_ws(p, end);
+    if (p >= end || *p != '{') { free(raw); return; }
+    p++;
+
+    while (p < end) {
+        p = skip_ws(p, end);
+        if (p >= end || *p == '}') break;
+        if (*p == ',') { p++; continue; }
+
+        char app_key[32];
+        p = parse_json_str(p, end, app_key, sizeof(app_key));
+        if (!p) break;
+        p = skip_ws(p, end);
+        if (p >= end || *p != ':') break;
+        p++;
+        p = skip_ws(p, end);
+        if (p >= end || *p != '[') break;
+        p++;
+
+        char (*names)[128] = calloc(256, 128);
+        int name_count = 0;
+        while (p < end) {
+            p = skip_ws(p, end);
+            if (p >= end || *p == ']') { if (p < end) p++; break; }
+            if (*p == ',') { p++; continue; }
+            char tmp[128];
+            p = parse_json_str(p, end, tmp, sizeof(tmp));
+            if (!p) break;
+            if (names && name_count < 256) {
+                memcpy(names[name_count], tmp, sizeof(tmp));
+                name_count++;
+            }
+        }
+
+        uint32_t app_u32 = 0;
+        if (!names || name_count == 0 || !name_u32(app_key, &app_u32) || app_u32 == 0) {
+            free(names);
+            continue;
+        }
+        int app_id = (int)app_u32;
+        if (only_app >= 0 && app_id != only_app) { free(names); continue; }
+
+        char schema_path[1200];
+        if (sx_stats_schema_path(app_id, schema_path, sizeof(schema_path)) != 0) {
+            free(names);
+            continue;
+        }
+        size_t slen = 0;
+        uint8_t *sblob = sx_slurp_file(schema_path, &slen);
+        sx_bkv_node_t *schema = sblob ? sx_bkv_parse(sblob, slen) : NULL;
+        free(sblob);
+        if (!schema) { free(names); continue; }
+
+        locked_stat_t locks[SX_ACH_MAX_STATS];
+        int lock_count = 0;
+        collect_locked_masks_from_schema(schema, cfg, app_id, names, name_count,
+                                         locks, &lock_count, SX_ACH_MAX_STATS);
+        sx_bkv_free(schema);
+        free(names);
+        if (lock_count == 0) continue;
+
+        // 1. Strip locked bits from saved restore snapshots so restore_disabled
+        //    never resurrects achievements the user explicitly locked.
+        for (int j = 0; j < g_entry_count; j++) {
+            if (g_entries[j].app_id != app_id) continue;
+            for (int k = 0; k < lock_count; k++) {
+                if (g_entries[j].stat_id != locks[k].stat_id) continue;
+                clear_orig_bits(&g_entries[j].orig, locks[k].mask, state_dirty);
+                if (g_entries[j].spoofed_mask & locks[k].mask) {
+                    g_entries[j].spoofed_mask &= ~locks[k].mask;
+                    *state_dirty = 1;
+                }
+            }
+        }
+
+        // 2. Enforce locked bits in every on-disk UserGameStats file for this app.
+        char dir_path[1024];
+        stats_dir_path(dir_path, sizeof(dir_path));
+        DIR *dir = opendir(dir_path);
+        if (!dir) continue;
+        struct dirent *ent;
+        while ((ent = readdir(dir)) != NULL) {
+            unsigned acct = 0;
+            int file_app = 0;
+            if (sscanf(ent->d_name, "UserGameStats_%u_%d.bin", &acct, &file_app) != 2)
+                continue;
+            if (file_app != app_id) continue;
+            char cpath[1200];
+            cache_path(app_id, (uint32_t)acct, cpath, sizeof(cpath));
+            clear_cache_file_bits(cpath, locks, lock_count);
+        }
+        closedir(dir);
+    }
+
+    free(raw);
+}
+
 static void sync_internal(int only_app, int startup) {
     pthread_mutex_lock(&g_sync_mu);
 
@@ -891,6 +1142,8 @@ static void sync_internal(int only_app, int startup) {
 
     state_load();
     int state_dirty = 0;
+
+    apply_locked_overrides(cfg, only_app, &state_dirty);
 
     for (int i = 0; i < cfg->ach_app_count; i++) {
         int app_id = cfg->ach_apps[i].app_id;

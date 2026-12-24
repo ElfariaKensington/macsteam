@@ -70,14 +70,19 @@ enum AchievementCatalog {
     }
 
     static func earnedIDs(appID: Int, definitions: [AchievementDefinition],
-                          steamRoot: URL = Paths.steamRoot) -> Set<String> {
+                          steamRoot: URL = Paths.steamRoot,
+                          lockedIDs: Set<String>? = nil) -> Set<String> {
         guard let accountID = SteamLibrary.recentAccountID(steamRoot: steamRoot) else { return [] }
         let url = steamRoot.appendingPathComponent("appcache/stats/UserGameStats_\(accountID)_\(appID).bin")
         guard let unlocked = cachedUnlockTimes(at: url, definitions: definitions) else { return [] }
+        let locked = lockedIDs ?? (steamRoot.standardizedFileURL == Paths.steamRoot.standardizedFileURL
+            ? Set(AchievementSpoofState.lockedMap()[String(appID)] ?? [])
+            : [])
         let journal = AchievementSpoofState.records().filter {
             $0.accountID == accountID && $0.appID == appID
         }
         return Set(definitions.compactMap { definition -> String? in
+            if locked.contains(definition.id) { return nil }
             guard let time = unlocked[definition.id], time != manualUnlockTimestamp else { return nil }
             let pendingManualUnlock = time <= 0 && journal.contains {
                 $0.statID == definition.statID && $0.spoofedMask & (1 << definition.bit) != 0
