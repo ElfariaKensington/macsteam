@@ -78,6 +78,11 @@ struct MSChrome {
     Switch toggle;
     Slider slider;
     Checkbox check;
+    TextEditState searchField;
+    Spring1D searchHover{0,.22f,.85f}, searchPress{0,.16f,.68f}, searchScale{1,.24f,.65f};
+    bool searchHeld = false;
+    bool searchHovered = false;
+    lg::Rect searchBox{};
     std::unique_ptr<WindowChrome> win;
     std::unique_ptr<PopupChrome> popup;
 
@@ -411,6 +416,12 @@ int msWidgetMoving(MSChrome *s,int kind){
     case 2: return s->toggle.moving();
     case 3: return s->slider.moving();
     case 4: return s->check.moving();
+    case 5: {
+        auto moving=[](const Spring1D &sp){
+            return std::abs(sp.value-sp.target)>.002f || std::abs(sp.velocity)>.02f;
+        };
+        return moving(s->searchHover) || moving(s->searchPress) || moving(s->searchScale);
+    }
     default: return s->button.moving();
     }
 }
@@ -441,6 +452,18 @@ float msControlEvent(MSChrome *s,int kind,int type,float x,float y,int key){
         s->check.input(event);
         s->check.onChange={};
         break;
+    case 5: {
+        s->ctx.mouse={x,y};
+        const bool over=(type!=5 && type!=3) && s->searchBox.contains({x,y});
+        s->searchHovered=over;
+        if(type==1)s->searchHeld=over;
+        if(type==2 || type==3){
+            if(s->searchHeld && type==2)s->searchScale.velocity+=1.6f;
+            s->searchHeld=false;
+        }
+        if(type==5 && !s->ctx.pointerDown)s->searchHeld=false;
+        break;
+    }
     case 7:
         result=s->ensurePopup().menu.input(event);
         break;
@@ -543,6 +566,55 @@ void msWidget(MSChrome *s,MSWidget w,const char *title,CGImageRef backdrop){
         if(!b.state().pressed)b.setChecked(w.progress,s->initial);
         b.tick(w.dt);
         b.draw(ctx,out);
+        break;
+    }
+    case 5: {
+        s->searchBox=box;
+        auto step=[&](Spring1D &spring,float target){
+            spring.target=target;
+            if(w.reduceMotion || s->initial)spring.snap(target);
+            else spring.step(w.dt);
+        };
+        const bool hover=w.enabled && s->searchHovered;
+        const bool held=w.enabled && s->searchHeld;
+        step(s->searchHover,hover?1.f:0.f);
+        step(s->searchPress,held?1.f:0.f);
+        step(s->searchScale,held?1.022f:hover?1.008f:1.f);
+        if(held)s->searchField.pressShine.update(box,ctx.mouse);
+        else s->searchField.pressShine={};
+        SearchBarConfig config{};
+        config.placeholder=title?title:"";
+        config.icon="sf:magnifyingglass";
+        config.fontSize=13.f;
+        config.showClearButton=false;
+        config.focusRingWidth=w.primary?2.f:0.f;
+        config.focusRingColor=Vec4{w.red,w.green,w.blue,w.dark?.58f:.48f};
+        config.glass.variant=GlassVariant::ControlPill;
+        if(!w.dark){
+            config.glass.fillColor=Vec4::rgba(1.f,1.f,1.f,.94f);
+            config.glass.faceWhite=1.f;
+            config.glass.faceBlack=0.f;
+            config.glass.maxLuma=1.f;
+            config.glass.bleedAmount=0.f;
+            config.glass.rimHighlightAmount=.45f;
+            config.glass.shadowAlpha=.06f;
+            config.glass.shadowBlur=4.f;
+            config.glass.shadowOffsetY=1.f;
+        }else{
+            config.glass.fillColor=Vec4::rgba(.18f,.185f,.21f,w.enabled?.88f:.45f);
+            config.glass.faceWhite=.96f;
+            config.glass.faceBlack=.04f;
+            config.glass.maxLuma=.85f;
+            config.glass.bleedAmount=0.f;
+            config.glass.rimHighlightAmount=w.enabled?.30f:.14f;
+            config.glass.shadowAlpha=w.enabled?.20f:.08f;
+            config.glass.shadowBlur=4.f;
+            config.glass.shadowOffsetY=1.f;
+        }
+        s->searchField.text.clear();
+        drawGlassSearchBar(ctx,out,renderer,tc,box,s->searchField,
+                           false,w.primary?1.f:0.f,config.placeholder,false,&config,
+                           s->searchHover.value,s->searchPress.value,s->searchScale.value);
         break;
     }
     case 7: {

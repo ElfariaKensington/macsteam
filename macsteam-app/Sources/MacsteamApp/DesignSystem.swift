@@ -716,6 +716,170 @@ final class GlassSwitch: GlassButton {
     required init?(coder: NSCoder) { fatalError() }
 }
 
+@MainActor
+final class GlassSearchField: NSView {
+    private let surface = GlassSurface(frame: .zero)
+    let field = NSSearchField()
+    private var area: NSTrackingArea?
+    private var fieldMonitor: Any?
+    private var fieldTimer: Timer?
+    private var focused = false { didSet { refreshSkin() } }
+
+    var placeholderString: String? {
+        didSet { refreshSkin() }
+    }
+    var stringValue: String {
+        get { field.stringValue }
+        set {
+            field.stringValue = newValue
+            refreshSkin()
+        }
+    }
+    var sendsSearchStringImmediately: Bool {
+        get { field.sendsSearchStringImmediately }
+        set { field.sendsSearchStringImmediately = newValue }
+    }
+    weak var delegate: NSSearchFieldDelegate? {
+        get { field.delegate }
+        set { field.delegate = newValue }
+    }
+
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 29) }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        clipsToBounds = false
+        layer?.masksToBounds = false
+
+        surface.kind = 5
+        addSubview(surface)
+
+        (field.cell as? NSSearchFieldCell)?.searchButtonCell = nil
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.controlSize = .regular
+        field.font = .systemFont(ofSize: 13)
+        field.alignment = .left
+        field.placeholderString = ""
+        field.maximumNumberOfLines = 1
+        field.lineBreakMode = .byTruncatingTail
+        field.translatesAutoresizingMaskIntoConstraints = true
+        addSubview(field)
+
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(textDidBeginEditing(_:)),
+                       name: NSControl.textDidBeginEditingNotification, object: field)
+        nc.addObserver(self, selector: #selector(textDidChange(_:)),
+                       name: NSControl.textDidChangeNotification, object: field)
+        nc.addObserver(self, selector: #selector(textDidEndEditing(_:)),
+                       name: NSControl.textDidEndEditingNotification, object: field)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func setAccessibilityLabel(_ label: String?) {
+        super.setAccessibilityLabel(label)
+        field.setAccessibilityLabel(label)
+    }
+
+    override func layout() {
+        super.layout()
+        surface.fitControl(self)
+        let h = ceil(field.cell?.cellSize.height ?? 17)
+        let left: CGFloat = 32
+        let right: CGFloat = 8
+        let rect = NSRect(x: left,
+                          y: round((bounds.height - h) / 2),
+                          width: max(32, bounds.width - left - right),
+                          height: h)
+        if field.frame != rect { field.frame = rect }
+        refreshSkin()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let fieldMonitor { NSEvent.removeMonitor(fieldMonitor); self.fieldMonitor = nil }
+        fieldTimer?.invalidate()
+        fieldTimer = nil
+        guard let window else {
+            focused = false
+            return
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(lostKey),
+                                               name: NSWindow.didResignKeyNotification, object: window)
+        fieldMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
+            guard let self, let win = self.window, event.window === win else { return event }
+            let p = self.convert(event.locationInWindow, from: nil)
+            guard self.bounds.contains(p) else { return event }
+            self.beginFieldTracking(event)
+            return event
+        }
+        surface.fitControl(self)
+        refreshSkin()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard area == nil else { return }
+        let tracking = NSTrackingArea(rect: .zero,
+                                      options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited, .mouseMoved],
+                                      owner: self)
+        addTrackingArea(tracking)
+        area = tracking
+    }
+
+    override func mouseEntered(with event: NSEvent) { surface.input(event, 0) }
+    override func mouseMoved(with event: NSEvent) { surface.input(event, 0) }
+    override func mouseExited(with event: NSEvent) { surface.input(event, 5) }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(field)
+        beginFieldTracking(event)
+    }
+
+    private func beginFieldTracking(_ event: NSEvent) {
+        fieldTimer?.invalidate()
+        surface.input(event, 1)
+        let timer = Timer(timeInterval: 1.0 / 90.0, repeats: true) { [weak self] timer in
+            let tracking = MainActor.assumeIsolated {
+                guard let self, let win = self.window, win.isKeyWindow else { return false }
+                let down = NSEvent.pressedMouseButtons & 1 != 0
+                let loc = win.mouseLocationOutsideOfEventStream
+                self.surface.cursor = self.surface.convert(loc, from: nil)
+                self.surface.input(nil, down ? 0 : 2)
+                return down
+            }
+            if !tracking { timer.invalidate() }
+        }
+        fieldTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    @objc private func lostKey() {
+        fieldTimer?.invalidate()
+        fieldTimer = nil
+        focused = false
+        surface.input(nil, 3)
+    }
+
+    @objc private func textDidBeginEditing(_ note: Notification) { focused = true }
+    @objc private func textDidChange(_ note: Notification) { refreshSkin() }
+    @objc private func textDidEndEditing(_ note: Notification) { focused = false }
+
+    private func refreshSkin() {
+        let currentText = field.currentEditor()?.string ?? field.stringValue
+        surface.kind = 5
+        surface.enabled = field.isEnabled
+        surface.primary = focused
+        surface.label = currentText.isEmpty ? (placeholderString ?? "") : ""
+        surface.paint()
+    }
+}
+
 // In-window glass presentation. The sampled region is the app's own content
 // under the panel, captured before insertion. No desktop capture permission.
 @MainActor

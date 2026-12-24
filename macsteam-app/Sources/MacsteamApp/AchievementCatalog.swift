@@ -238,7 +238,7 @@ final class AchievementPicker: NSObject, NSTableViewDataSource, NSTableViewDeleg
     let view: NSView
 
     private let definitions: [AchievementDefinition]
-    private let search = NSSearchField()
+    private let search = GlassSearchField()
     private var visible: [Int]
     private let empty = NSTextField(labelWithString: "No matching achievements")
     private var selected: Set<String>
@@ -254,6 +254,9 @@ final class AchievementPicker: NSObject, NSTableViewDataSource, NSTableViewDeleg
         self.selected = selected
         view = NSView()
         super.init()
+        view.wantsLayer = true
+        view.clipsToBounds = false
+        view.layer?.masksToBounds = false
         uploadCheckbox.glassKind = 4
 
         let scroll = makeScrollView()
@@ -292,11 +295,17 @@ final class AchievementPicker: NSObject, NSTableViewDataSource, NSTableViewDeleg
         search.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let selectAll = GlassButton(title: "All", target: self, action: #selector(selectAll))
         selectAll.applyCapsuleStyle()
+        selectAll.setContentHuggingPriority(.required, for: .horizontal)
+        selectAll.setContentCompressionResistancePriority(.required, for: .horizontal)
         let selectNone = GlassButton(title: "None", target: self, action: #selector(selectNone))
         selectNone.applyCapsuleStyle()
+        selectNone.setContentHuggingPriority(.required, for: .horizontal)
+        selectNone.setContentCompressionResistancePriority(.required, for: .horizontal)
         countLabel.alignment = .right
         countLabel.font = .systemFont(ofSize: 12, weight: .medium)
         countLabel.textColor = .secondaryLabelColor
+        countLabel.setContentHuggingPriority(.required, for: .horizontal)
+        countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         selectAll.toolTip = "Select all visible achievements"
         selectNone.toolTip = "Clear visible achievements"
         selectAll.setAccessibilityLabel(selectAll.toolTip)
@@ -304,6 +313,9 @@ final class AchievementPicker: NSObject, NSTableViewDataSource, NSTableViewDeleg
         let bar = NSStackView(views: [search, selectAll, selectNone, countLabel])
         bar.alignment = .centerY
         bar.spacing = 8
+        bar.wantsLayer = true
+        bar.clipsToBounds = false
+        bar.layer?.masksToBounds = false
         let note = NSTextField(wrappingLabelWithString:
             "Changes are saved to the local Steam cache. Restart Steam to apply them. Selecting none restores the original values. Uploading also locks unselected achievements on your profile.")
         note.font = .systemFont(ofSize: 12)
