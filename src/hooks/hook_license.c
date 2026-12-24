@@ -58,7 +58,11 @@ static uint8_t hook_HandleLicenseList(void *cuser, void *body) {
 
     sx_license_handle_list(body);
 
-    return orig(cuser, body);
+    uint8_t ret = orig(cuser, body);
+    sx_reconcile_set_login_observed();
+    if (!atomic_exchange(&g_ach_logged_on, 1) && sx_ach_spoof_enabled())
+        sx_ach_spoof_sync();
+    return ret;
 }
 
 

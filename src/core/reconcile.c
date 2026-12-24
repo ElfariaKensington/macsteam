@@ -39,6 +39,34 @@ static fn_appmgr_op g_emit_fn      = NULL;
 static const int *g_refresh_app_ids = NULL;
 static int        g_refresh_app_count = 0;
 
+static int       *g_removed_app_ids = NULL;
+static int        g_removed_app_count = 0;
+static int        g_removed_app_cap = 0;
+
+static void record_removed_app(int appid) {
+    if (appid <= 0) return;
+    for (int i = 0; i < g_removed_app_count; i++) {
+        if (g_removed_app_ids[i] == appid) return;
+    }
+    if (g_removed_app_count >= g_removed_app_cap) {
+        int new_cap = g_removed_app_cap ? g_removed_app_cap * 2 : 16;
+        int *grown = (int *)realloc(g_removed_app_ids, (size_t)new_cap * sizeof(int));
+        if (!grown) return;
+        g_removed_app_ids = grown;
+        g_removed_app_cap = new_cap;
+    }
+    g_removed_app_ids[g_removed_app_count++] = appid;
+}
+
+static void collect_removed_apps(const sx_config_t *prev, const sx_config_t *next) {
+    if (!prev || !next) return;
+    for (int i = 0; i < prev->app_count; i++) {
+        int appid = prev->app_ids[i];
+        if (!sx_config_has_app((sx_config_t *)next, appid))
+            record_removed_app(appid);
+    }
+}
+
 // Steam's IPC-owning thread only; recompute/emit are not thread safe.
 static atomic_int g_refresh_armed = 0;
 
@@ -108,16 +136,19 @@ static void live_reload_if_requested(void) {
     sx_config_t *active = atomic_load(&sx_config_current);
     if (active && active->app_count == next->app_count && active->pkg_count == next->pkg_count &&
         active->dk_count == next->dk_count && active->hide_whats_new == next->hide_whats_new &&
+        active->hide_cloud_errors == next->hide_cloud_errors &&
         (next->app_count == 0 || memcmp(active->app_ids, next->app_ids, sizeof(int) * next->app_count) == 0) &&
         (next->pkg_count == 0 || memcmp(active->package_ids, next->package_ids, sizeof(int) * next->pkg_count) == 0) &&
         ach_config_equal(active, next) &&
         memcmp(active->depot_keys, next->depot_keys, sizeof(next->depot_keys[0]) * next->dk_count) == 0) {
         sx_config_free(next); free(next); next = active;
     } else {
+        collect_removed_apps(active, next);
         atomic_store(&sx_config_current, next);
     }
     sx_reconcile_set_library_refresh_apps(next->app_ids, next->app_count);
     memcpy(g_refresh_request, request, len + 1);
+    sx_reconcile_set_login_observed();
     sx_reconcile_arm_after_inject();
     sx_reconcile_arm_library_refresh();
     sx_ach_spoof_sync();
@@ -379,14 +410,21 @@ int sx_reconcile_fire_library_refresh(void *app_mgr) {
         return 0;
     }
 
-    SX_LOG("[reconcile] firing native library refresh on CUserAppManager=%p (x%d apps)",
-           app_mgr, g_refresh_app_count);
+    SX_LOG("[reconcile] firing native library refresh on CUserAppManager=%p (x%d active, x%d removed)",
+           app_mgr, g_refresh_app_count, g_removed_app_count);
 
     for (int i = 0; i < g_refresh_app_count; i++) {
         uint32_t appid = (uint32_t)g_refresh_app_ids[i];
         g_markdirty_fn(app_mgr, appid, 0);
     }
-    SX_LOG("[reconcile] marked %d configured appid(s) dirty", g_refresh_app_count);
+    for (int i = 0; i < g_removed_app_count; i++) {
+        uint32_t appid = (uint32_t)g_removed_app_ids[i];
+        if (!sx_config_has_app(atomic_load(&sx_config_current), (int)appid))
+            g_markdirty_fn(app_mgr, appid, 0);
+    }
+    SX_LOG("[reconcile] marked %d active + %d removed appid(s) dirty",
+           g_refresh_app_count, g_removed_app_count);
+    g_removed_app_count = 0;
 
     g_recompute_fn(app_mgr);
     g_emit_fn(app_mgr);

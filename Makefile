@@ -164,9 +164,16 @@ $(ANCHOR_PROBE_BIN): $(ANCHOR_PROBE_SRC) src/resolver/anchor.c src/core/macho.c 
 	$(CC) -std=c17 -Wall -Wextra -Isrc -o $@ $(ANCHOR_PROBE_SRC) src/util/log.c src/util/file.c
 	@echo "==> Built probe: $@"
 
-.PHONY: test-license test-steamui
+.PHONY: test-license test-steamui test-live-refresh
 test-steamui:
 	@node scripts/tests/steamui_web_patches.cjs
+
+test-live-refresh: $(OUT_DIR)/tests/hubcap_refresh_test
+	@$(OUT_DIR)/tests/hubcap_refresh_test
+
+$(OUT_DIR)/tests/hubcap_refresh_test: scripts/tests/hubcap_refresh.c src/core/reconcile.c src/core/reconcile.h src/config/config.c src/config/config.h
+	@mkdir -p $(dir $@)
+	$(CC) -std=c17 -Wall -Wextra -Wno-unused-parameter -Isrc -o $@ scripts/tests/hubcap_refresh.c src/config/config.c -framework CoreFoundation
 
 test-license: $(OUT_DIR)/tests/license_probe
 	@$(OUT_DIR)/tests/license_probe
@@ -175,7 +182,7 @@ $(OUT_DIR)/tests/license_probe: tests/license_probe.c src/feats/license.c src/fe
 	@mkdir -p $(dir $@)
 	$(CC) -std=c17 -Wall -Wextra -Isrc -o $@ tests/license_probe.c src/feats/license.c
 
-test: test-onlinefix test-manifest test-license test-achievements test-schema-owners test-steamui
+test: test-onlinefix test-manifest test-license test-achievements test-schema-owners test-steamui test-live-refresh
 	@if [ ! -d macsteam-app/Tests ]; then echo "==> No existing app tests, skipping app test suite."; exit 0; fi; \
 	 $(MAKE) $(PROBE_BIN) $(STATS_PROBE_BIN) $(AOB_PROBE_BIN) $(ANCHOR_PROBE_BIN); \
 	 echo "==> Running C stats-resolver probe..."; \

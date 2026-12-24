@@ -7,12 +7,20 @@ final class ConfigStore {
 
     private let configFile: URL
     private let backupDir: URL
+    private let onConfigSaved: ((MacsteamConfig, MacsteamConfig) -> Void)?
 
     private var lastKnownHash: String?
 
-    init(configFile: URL = Paths.configFile, backupDir: URL = Paths.configBackupDir) {
+    init(configFile: URL = Paths.configFile,
+         backupDir: URL = Paths.configBackupDir,
+         autoSyncSteam: Bool? = nil,
+         onConfigSaved: ((MacsteamConfig, MacsteamConfig) -> Void)? = nil) {
         self.configFile = configFile
         self.backupDir = backupDir
+        let shouldAutoSync = autoSyncSteam ?? (configFile.standardizedFileURL == Paths.configFile.standardizedFileURL)
+        self.onConfigSaved = onConfigSaved ?? (shouldAutoSync ? { prev, curr in
+            SteamLibraryActivation.syncLiveChanges(previous: prev, current: curr)
+        } : nil)
     }
 
     static let headerText: String? = nil
@@ -32,8 +40,12 @@ final class ConfigStore {
 
     func mutate(_ change: (inout MacsteamConfig) -> Void) throws {
         reconcileWithDiskIfChanged()
+        let previous = config
         change(&config)
         try writeAtomically()
+        if config != previous {
+            onConfigSaved?(previous, config)
+        }
     }
 
     func removeApps(_ ids: [Int]) throws {

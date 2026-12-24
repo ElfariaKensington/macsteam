@@ -15,6 +15,7 @@ final class HubcapStoreBridge {
     private var bridgeSyncInFlight = false
     private var lastBridgeSync = Date.distantPast
     private var lastSharedTargetID: String?
+    private var lastConfigStamp: (ino_t, Int, Int, off_t)?
     private let launchNonce: String
     private var lockFD: Int32 = -1
 
@@ -131,10 +132,18 @@ final class HubcapStoreBridge {
                 let sharedJob = sharedEndpoint
                 let steamJob = steamEndpoint
                 let sharedChanged = sharedJob?.0 != lastSharedTargetID
-                let syncDue = sharedChanged || Date().timeIntervalSince(lastBridgeSync) >= 1.5
+                let currentConfigStamp = Self.configStamp()
+                let configChanged: Bool
+                if let currentConfigStamp, let last = lastConfigStamp {
+                    configChanged = currentConfigStamp != last
+                } else {
+                    configChanged = (currentConfigStamp == nil) != (lastConfigStamp == nil)
+                }
+                let syncDue = sharedChanged || configChanged || Date().timeIntervalSince(lastBridgeSync) >= 1.5
                 if syncDue, !bridgeSyncInFlight, sharedJob != nil || steamJob != nil {
                     bridgeSyncInFlight = true
                     lastBridgeSync = Date()
+                    lastConfigStamp = currentConfigStamp
                     if let (id, _) = sharedJob { lastSharedTargetID = id }
                     Task { @MainActor [weak self] in
                         guard let self else { return }
@@ -178,6 +187,12 @@ final class HubcapStoreBridge {
         return url
     }
 
+    private static func configStamp() -> (ino_t, Int, Int, off_t)? {
+        var info = stat()
+        guard lstat(Paths.configFile.path, &info) == 0 else { return nil }
+        return (info.st_ino, info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec, info.st_size)
+    }
+
     private static func currentLaunchNonce() -> String {
         (try? String(contentsOf: Paths.configDir.appendingPathComponent("hubcap-bridge.launch"),
                      encoding: .utf8))?
@@ -213,7 +228,7 @@ final class HubcapStoreBridge {
             return $0.type == "page" && url.scheme == "https" && url.host == "steamloopback.host"
                 && url.path == "/index.html"
         }), let endpoint = target.webSocketDebuggerUrl, let url = URL(string: endpoint),
-            url.scheme == "ws", url.host == "127.0.0.1", url.port == 8080,
+            url.scheme == "ws", ["127.0.0.1", "localhost", "[::1]"].contains(url.host ?? ""), url.port == 8080,
             url.path.hasPrefix("/devtools/page/") else { throw URLError(.cannotConnectToHost) }
         let socket = session.webSocketTask(with: url)
         socket.resume()

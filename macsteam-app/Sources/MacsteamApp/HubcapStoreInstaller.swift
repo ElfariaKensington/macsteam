@@ -18,7 +18,7 @@ final class HubcapStoreInstaller {
     private let apiKey: () -> String?
     private let activate: (Int) async throws -> Void
 
-    init(client: HubcapClient = HubcapClient(), store: ConfigStore = ConfigStore(),
+    init(client: HubcapClient = HubcapClient(), store: ConfigStore = ConfigStore(autoSyncSteam: false),
          luaDirectory: URL = Paths.configDir.appendingPathComponent("hubcap-lua"),
          depotCache: URL = Paths.depotCache,
          apiKey: @escaping () -> String? = { HubcapCredentialStore.apiKey },
@@ -184,6 +184,115 @@ enum HubcapManifestArchive {
 
 enum SteamLibraryActivation {
     static let notification = "com.macsteam.hubcap.refresh"
+    static let achievementNotification = "com.macsteam.achievements.refresh"
+    static let webPatchNotification = "com.macsteam.webpatches.refresh"
+
+    private actor LiveSyncCoordinator {
+        private var pendingTask: Task<Void, Never>?
+        private var pendingProbeAppID: Int = 480
+        private var pendingLibraryRefresh = false
+        private var pendingAchievementRefresh = false
+        private var pendingWebPatchRefresh = false
+
+        func enqueue(libraryRefresh: Bool, achievementRefresh: Bool, webPatchRefresh: Bool, probeAppID: Int) {
+            if libraryRefresh {
+                pendingLibraryRefresh = true
+                pendingProbeAppID = probeAppID
+            }
+            if achievementRefresh { pendingAchievementRefresh = true }
+            if webPatchRefresh { pendingWebPatchRefresh = true }
+
+            pendingTask?.cancel()
+            pendingTask = Task {
+                try? await Task.sleep(for: .milliseconds(60))
+                guard !Task.isCancelled else { return }
+                await self.flush()
+            }
+        }
+
+        private func flush() async {
+            let doLib = pendingLibraryRefresh
+            let doAch = pendingAchievementRefresh
+            let doWeb = pendingWebPatchRefresh
+            let probe = pendingProbeAppID
+            pendingLibraryRefresh = false
+            pendingAchievementRefresh = false
+            pendingWebPatchRefresh = false
+            pendingProbeAppID = 480
+
+            let center = CFNotificationCenterGetDarwinNotifyCenter()
+            if doAch {
+                CFNotificationCenterPostNotification(center,
+                    CFNotificationName(rawValue: SteamLibraryActivation.achievementNotification as CFString),
+                    nil, nil, true)
+            }
+            if doWeb {
+                CFNotificationCenterPostNotification(center,
+                    CFNotificationName(rawValue: SteamLibraryActivation.webPatchNotification as CFString),
+                    nil, nil, true)
+            }
+            guard doLib, HubcapStoreBridge.steamIsRunning() else { return }
+            let id = UUID().uuidString
+            let request = Paths.configDir.appendingPathComponent("hubcap-refresh.request")
+            do {
+                try Paths.ensureDir(Paths.configDir)
+                try id.write(to: request, atomically: true, encoding: .utf8)
+                CFNotificationCenterPostNotification(center,
+                    CFNotificationName(rawValue: SteamLibraryActivation.notification as CFString),
+                    nil, nil, true)
+                try await HubcapStoreBridge.querySubscription(probe)
+            } catch {
+                // Steam may still be starting or closed; config.yaml is already saved.
+            }
+        }
+    }
+
+    private static let coordinator = LiveSyncCoordinator()
+
+    static func probeAppID(previous: MacsteamConfig, current: MacsteamConfig) -> Int {
+        let prevApps = Set(previous.apps)
+        if let added = current.apps.first(where: { !prevApps.contains($0) && $0 > 0 }) {
+            return added
+        }
+        let currApps = Set(current.apps)
+        if let removed = previous.apps.first(where: { !currApps.contains($0) && $0 > 0 }) {
+            return removed
+        }
+        let prevDepotMap = Dictionary(uniqueKeysWithValues: previous.depotKeyGroups.map { ($0.appID, $0) })
+        for group in current.depotKeyGroups where group.appID > 0 {
+            if prevDepotMap[group.appID] != group { return group.appID }
+        }
+        for (appID, sel) in current.achievementSpoof where appID > 0 {
+            if previous.achievementSpoof[appID] != sel { return appID }
+        }
+        for appID in previous.achievementSpoof.keys where appID > 0 && current.achievementSpoof[appID] == nil {
+            return appID
+        }
+        return current.apps.first(where: { $0 > 0 })
+            ?? previous.apps.first(where: { $0 > 0 })
+            ?? 480
+    }
+
+    static func syncLiveChanges(previous: MacsteamConfig, current: MacsteamConfig) {
+        let libraryChanged = previous.apps != current.apps
+            || previous.packageIds != current.packageIds
+            || previous.depotKeyGroups != current.depotKeyGroups
+            || previous.achievementSpoof != current.achievementSpoof
+        let achievementsChanged = previous.achievementSpoof != current.achievementSpoof
+        let webPatchesChanged = previous.hideWhatsNew != current.hideWhatsNew
+            || previous.hideCloudErrors != current.hideCloudErrors
+            || previous.achievementSpoof != current.achievementSpoof
+        guard libraryChanged || achievementsChanged || webPatchesChanged else { return }
+
+        let probe = probeAppID(previous: previous, current: current)
+        Task.detached(priority: .utility) {
+            await coordinator.enqueue(libraryRefresh: libraryChanged,
+                                      achievementRefresh: achievementsChanged,
+                                      webPatchRefresh: webPatchesChanged,
+                                      probeAppID: probe)
+        }
+    }
+
     static func isActive(_ appID: Int) -> Bool {
         let file = Paths.configDir.appendingPathComponent("hubcap-runtime.apps")
         guard let text = try? String(contentsOf: file, encoding: .utf8) else { return false }

@@ -128,7 +128,7 @@ final class ConfigViewController: NSViewController {
                        subtitle: nil,
                        control: hideWhatsNewSwitch),
             SettingRow(title: "Hide Steam Cloud errors",
-                       subtitle: "Hides notifications and skips launch warnings. Cloud sync stays on.\nRestart Steam to apply changes.",
+                       subtitle: "Hides notifications and skips launch warnings. Cloud sync stays on. Applies immediately while Steam is running.",
                        control: hideCloudErrorsSwitch),
         ])
 

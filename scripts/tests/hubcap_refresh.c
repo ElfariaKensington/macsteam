@@ -14,6 +14,8 @@ int sx_log_level = -1;
 FILE *sx_log_file = NULL;
 static char scratch[] = "/tmp/macsteam-refresh-test-XXXXXX";
 static int dirty, recomputed, emitted, cleared, reread;
+static uint32_t dirty_apps[64];
+static int dirty_apps_count = 0;
 static unsigned char manager[16384];
 
 const char *sx_resolve_home(void) { return scratch; }
@@ -29,10 +31,20 @@ void sx_steam_appcache_path(char *out, size_t size, const char *home, const char
 int sx_file_patch_bytes(const char *p, const uint8_t *a, size_t n, const uint8_t *b, size_t m) {
     (void)p; (void)a; (void)n; (void)b; (void)m; return 0;
 }
+static int ach_synced = 0;
+void sx_ach_spoof_sync(void) { ach_synced++; }
 static void clear_map(void *map) { assert(map); cleared++; }
 static int64_t read_disk(void *cache) { assert(cache); reread++; return 1; }
 static void mark_dirty(void *self, uint32_t app, char flag) {
-    assert(self == manager); assert(app == 42); assert(flag == 0); dirty++;
+    assert(self == manager); assert(flag == 0);
+    if (dirty_apps_count < 64) dirty_apps[dirty_apps_count++] = app;
+    dirty++;
+}
+static int was_marked_dirty(uint32_t app) {
+    for (int i = 0; i < dirty_apps_count; i++) {
+        if (dirty_apps[i] == app) return 1;
+    }
+    return 0;
 }
 static void *concurrent_refresh(void *self) {
     assert(sx_reconcile_fire_library_refresh(self) == 0);
@@ -125,12 +137,43 @@ int main(void) {
     for (int i = 0; i < 10; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
     assert(dirty == 2 && emitted == 2);
     assert(acknowledged(second));
+
+    // Add a second app (99) live, then remove 42, then remove 99 (empty list):
+    // removed apps must be marked dirty so Steam drops them immediately without restart.
+    dirty_apps_count = 0;
+    write_file("config.yaml", "Apps:\n  - 42\n  - 99\nPackageIds:\n  - 20200\n");
+    const char *third = "33333333-3333-3333-3333-333333333333";
+    write_file("hubcap-refresh.request", third);
+    notify_post("com.macsteam.hubcap.refresh");
+    wait_for_ack(third);
+    assert(was_marked_dirty(42) && was_marked_dirty(99));
+
+    dirty_apps_count = 0;
+    write_file("config.yaml", "Apps:\n  - 99\nPackageIds:\n  - 20200\n");
+    const char *fourth = "44444444-4444-4444-4444-444444444444";
+    write_file("hubcap-refresh.request", fourth);
+    notify_post("com.macsteam.hubcap.refresh");
+    wait_for_ack(fourth);
+    assert(was_marked_dirty(99) && was_marked_dirty(42));
+    assert(!sx_config_has_app(atomic_load(&sx_config_current), 42));
+    assert(sx_config_has_app(atomic_load(&sx_config_current), 99));
+
+    dirty_apps_count = 0;
+    write_file("config.yaml", "Apps:\nPackageIds:\n  - 20200\n");
+    const char *fifth = "55555555-5555-5555-5555-555555555555";
+    write_file("hubcap-refresh.request", fifth);
+    notify_post("com.macsteam.hubcap.refresh");
+    wait_for_ack(fifth);
+    assert(was_marked_dirty(99));
+    assert(atomic_load(&sx_config_current)->app_count == 0);
+
     const char *names[] = {"config.yaml", "hubcap-refresh.request", "hubcap-refresh.ack", "hubcap-runtime.apps"};
     for (size_t i = 0; i < sizeof(names)/sizeof(names[0]); i++) {
         char path[1024]; sx_macsteam_support_path(path, sizeof(path), scratch, names[i]); unlink(path);
     }
     rmdir(scratch);
-    sx_config_free(active); free(active); free(anchor); free(engine);
-    puts("Native activation: passed (Darwin notification, native refresh, acknowledgement, retry, re-entry, invalid request)");
+    free(g_removed_app_ids);
+    free(anchor); free(engine);
+    puts("Native activation: passed (Darwin notification, native refresh, addition, removal, empty list, acknowledgement, retry, re-entry, invalid request)");
     return 0;
 }
