@@ -126,7 +126,10 @@ def main():
             at = [pc for pc, t in refs if t in vas]
             n = 1 if anchor["kind"] == "string" else anchor.get("n", 1)
             got = m.function_of(at[n - 1]) if len(at) >= n else None
-            if anchor["kind"] == "nth_ref" and got != m.function_of(found):
+            if anchor["kind"] == "string" and (len(at) != 1 or got != m.function_of(found)):
+                failures.append("%s: fallback string anchor %r reaches %s (%d refs), AOB reaches %#x"
+                                % (name, anchor["value"], hex(got) if got else "nothing", len(at), m.function_of(found)))
+            elif anchor["kind"] == "nth_ref" and got != m.function_of(found):
                 failures.append("%s: fallback anchor %r #%d reaches %s, AOB reaches %#x (stale n?)"
                                 % (name, anchor["value"], n, hex(got) if got else "nothing", m.function_of(found)))
     print("%d signatures checked, %d problem(s)" % (len(db["signatures"]), len(failures)))

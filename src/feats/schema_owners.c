@@ -12,7 +12,7 @@
 // networks. The community reviews page is HTML but exposes the same reviewer
 // Steam IDs through profile links and data-miniprofile attributes.
 #define REVIEWS_URL_FMT \
-    "https://steamcommunity.com/app/%d/reviews/?browsefilter=mostrecent&p=1"
+    "https://steamcommunity.com/app/%d/reviews/?browsefilter=%s&p=1"
 
 #define REVIEWS_BUF_SIZE (256 * 1024)
 
@@ -48,9 +48,9 @@ static int is_blacklisted(app_owner_state_t *s, uint64_t owner) {
     return 0;
 }
 
-static char *fetch_reviews_html(int appId) {
+static char *fetch_reviews_html(int appId, const char *filter) {
     char url_buf[256];
-    snprintf(url_buf, sizeof(url_buf), REVIEWS_URL_FMT, appId);
+    snprintf(url_buf, sizeof(url_buf), REVIEWS_URL_FMT, appId, filter);
 
     CFURLRef url = CFURLCreateWithBytes(NULL, (const UInt8 *)url_buf,
                                         (CFIndex)strlen(url_buf),
@@ -145,10 +145,9 @@ static int add_owner(uint64_t id, uint64_t *out, int count, int max,
 }
 
 // Pull numeric reviewer profile IDs out of the community reviews HTML.
-static int extract_steamids(const char *html, uint64_t *out, int max,
-                            app_owner_state_t *state) {
-    if (!html || !out || max <= 0) return 0;
-    int count = 0;
+static int extract_steamids_into(const char *html, uint64_t *out, int count,
+                                 int max, app_owner_state_t *state) {
+    if (!html || !out || max <= 0 || count >= max) return count;
 
     const char *needle = "steamcommunity.com/profiles/";
     const char *p = html;
@@ -178,6 +177,12 @@ static int extract_steamids(const char *html, uint64_t *out, int max,
     return count;
 }
 
+__attribute__((unused))
+static int extract_steamids(const char *html, uint64_t *out, int max,
+                            app_owner_state_t *state) {
+    return extract_steamids_into(html, out, 0, max, state);
+}
+
 void sx_schema_owners_get(int appId, sx_owner_list_t *out) {
     out->count = 0;
     if (appId <= 0) return;
@@ -191,15 +196,25 @@ void sx_schema_owners_get(int appId, sx_owner_list_t *out) {
         return;
     }
 
-    char *html = fetch_reviews_html(appId);
-    if (!html) {
+    // Try top-rated reviewers first (older accounts are far more likely to have
+    // public game details), then supplement with most-recent reviewers up to
+    // SCHEMA_OWNERS_MAX.
+    static const char *const filters[] = { "toprated", "mostrecent" };
+    int any_ok = 0;
+    for (int i = 0; i < 2 && out->count < SCHEMA_OWNERS_MAX; i++) {
+        char *html = fetch_reviews_html(appId, filters[i]);
+        if (!html) continue;
+        any_ok = 1;
+        out->count = extract_steamids_into(html, out->ids, out->count,
+                                           SCHEMA_OWNERS_MAX, s);
+        free(html);
+    }
+
+    if (!any_ok) {
         SX_WARN("[schema_owners] app %d: reviews page request failed", appId);
         s->cooldown_until = now + SCHEMA_OWNERS_COOLDOWN_MINUTES * 60;
         return;
     }
-
-    out->count = extract_steamids(html, out->ids, SCHEMA_OWNERS_MAX, s);
-    free(html);
 
     if (out->count == 0)
         s->cooldown_until = now + SCHEMA_OWNERS_COOLDOWN_MINUTES * 60;
