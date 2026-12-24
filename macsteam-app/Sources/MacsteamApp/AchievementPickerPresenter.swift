@@ -31,11 +31,12 @@ enum AchievementPickerPresenter {
 
             guard !Task.isCancelled, let editor else { return }
             let current = store.config.achievementSelection(for: appID)
+            let earned = AchievementCatalog.earnedIDs(appID: appID, definitions: definitions)
             var selected: Set<String>
             if current?.all == true {
                 selected = Set(definitions.map(\.id))
             } else {
-                selected = Set(current?.ids ?? [])
+                selected = Set(current?.ids ?? []).union(earned)
             }
             selected.formIntersection(Set(definitions.map(\.id)))
 
@@ -52,10 +53,28 @@ enum AchievementPickerPresenter {
             let ids = picker.selectedIDs
             let upload = picker.uploadToProfile
             do {
-                if ids.count == definitions.count {
+                let earned = AchievementCatalog.earnedIDs(appID: appID, definitions: definitions)
+                let chosenSet = Set(ids)
+                AchievementSpoofState.clearLocked(appID: appID, ids: chosenSet)
+                let removedEarned = earned.subtracting(chosenSet)
+                let clearedLocal = removedEarned.isEmpty
+                    ? 0
+                    : try AchievementCatalog.clearLocalUnlocks(
+                        appID: appID, ids: removedEarned, definitions: definitions)
+                if clearedLocal > 0 {
+                    AchievementSpoofState.recordLocked(appID: appID, ids: removedEarned)
+                }
+                let current = store.config.achievementSelection(for: appID)
+                let configuredIDs = Set(current?.ids ?? [])
+                let manual = ids.filter {
+                    !earned.contains($0) || current?.all == true || configuredIDs.contains($0)
+                }
+                if manual.isEmpty {
+                    try store.setAchievementAll(appID, enabled: false)
+                } else if manual.count == definitions.count && !definitions.isEmpty {
                     try store.setAchievementAll(appID, enabled: true)
                 } else {
-                    try store.setAchievementIDs(appID, ids: ids)
+                    try store.setAchievementIDs(appID, ids: manual)
                 }
                 CFNotificationCenterPostNotification(
                     CFNotificationCenterGetDarwinNotifyCenter(),

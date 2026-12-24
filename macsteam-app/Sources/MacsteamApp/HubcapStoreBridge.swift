@@ -16,6 +16,7 @@ final class HubcapStoreBridge {
     private var lastBridgeSync = Date.distantPast
     private var lastSharedTargetID: String?
     private var lastConfigStamp: (ino_t, Int, Int, off_t)?
+    private var lastLockedStamp: (ino_t, Int, Int, off_t)?
     private let launchNonce: String
     private var lockFD: Int32 = -1
 
@@ -132,18 +133,16 @@ final class HubcapStoreBridge {
                 let sharedJob = sharedEndpoint
                 let steamJob = steamEndpoint
                 let sharedChanged = sharedJob?.0 != lastSharedTargetID
-                let currentConfigStamp = Self.configStamp()
-                let configChanged: Bool
-                if let currentConfigStamp, let last = lastConfigStamp {
-                    configChanged = currentConfigStamp != last
-                } else {
-                    configChanged = (currentConfigStamp == nil) != (lastConfigStamp == nil)
-                }
+                let currentConfigStamp = Self.fileStamp(Paths.configFile)
+                let currentLockedStamp = Self.fileStamp(AchievementSpoofState.lockedFileURL)
+                let configChanged = Self.stampChanged(currentConfigStamp, lastConfigStamp)
+                    || Self.stampChanged(currentLockedStamp, lastLockedStamp)
                 let syncDue = sharedChanged || configChanged || Date().timeIntervalSince(lastBridgeSync) >= 1.5
                 if syncDue, !bridgeSyncInFlight, sharedJob != nil || steamJob != nil {
                     bridgeSyncInFlight = true
                     lastBridgeSync = Date()
                     lastConfigStamp = currentConfigStamp
+                    lastLockedStamp = currentLockedStamp
                     if let (id, _) = sharedJob { lastSharedTargetID = id }
                     Task { @MainActor [weak self] in
                         guard let self else { return }
@@ -187,10 +186,15 @@ final class HubcapStoreBridge {
         return url
     }
 
-    private static func configStamp() -> (ino_t, Int, Int, off_t)? {
+    private static func fileStamp(_ url: URL) -> (ino_t, Int, Int, off_t)? {
         var info = stat()
-        guard lstat(Paths.configFile.path, &info) == 0 else { return nil }
+        guard lstat(url.path, &info) == 0 else { return nil }
         return (info.st_ino, info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec, info.st_size)
+    }
+
+    private static func stampChanged(_ a: (ino_t, Int, Int, off_t)?, _ b: (ino_t, Int, Int, off_t)?) -> Bool {
+        if let a, let b { return a != b }
+        return (a == nil) != (b == nil)
     }
 
     private static func currentLaunchNonce() -> String {

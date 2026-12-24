@@ -306,11 +306,15 @@ final class PropertiesAchievementHandler {
                 let current = store.config.achievementSelection(for: appID)
                 let configuredIDs = Set(current?.ids ?? [])
                 let chosenSet = Set(chosen)
+                AchievementSpoofState.clearLocked(appID: appID, ids: chosenSet)
                 let removedEarned = earned.subtracting(chosenSet)
                 let clearedLocal = removedEarned.isEmpty
                     ? 0
                     : try AchievementCatalog.clearLocalUnlocks(
                         appID: appID, ids: removedEarned, definitions: definitions)
+                if clearedLocal > 0 {
+                    AchievementSpoofState.recordLocked(appID: appID, ids: removedEarned)
+                }
                 let manual = chosen.filter {
                     !earned.contains($0) || current?.all == true || configuredIDs.contains($0)
                 }
@@ -708,123 +712,130 @@ final class SteamQueryCacheAchievementBridge {
             const schemaQ = appQueries.find(x => x.queryKey[2] === "schema_v2" && x.state?.data)
                 || appQueries.find(x => x.queryKey[2] === "schema");
             const users = appQueries.filter(x => x.queryKey[2] === "user_achievements" && x.state?.data);
+            const locals = appQueries.filter(x => x.queryKey[2] === "local_user_achievements" && x.state?.data);
             // Do not guess which profile to edit on a comparison page.
-            if (users.length !== 1) return;
-            const userQ = users[0];
+            if (users.length > 1 || locals.length > 1) return;
+            const targets = [...users, ...locals];
+            if (targets.length === 0) return;
             const schema = schemaQ && schemaQ.state && schemaQ.state.data;
-            const user = userQ && userQ.state && userQ.state.data;
-            if (!schema || !user) return;
+            if (!schema) return;
 
             const configuredSet = new Set(window.__macsteamAchConfigured || []);
-            let acctId = null;
-            if (user.steamid) {
-              try { acctId = (BigInt(user.steamid) - 76561197960265728n).toString(); } catch {}
-            }
             const spoofEntry = (window.__macsteamAchSpoofMap || {})[strId];
             const hiddenEntry = (window.__macsteamAchHiddenMap || {})[strId];
             const hiddenSet = Array.isArray(hiddenEntry) ? new Set(hiddenEntry) : null;
-            const acctEarned = acctId ? ((window.__macsteamAchEarnedByAcct || {})[acctId] || {})[strId] : null;
-            const prevAcctEarned = acctId ? ((previousEarned || {})[acctId] || {})[strId] : null;
-            const byAccount = window.__macsteamAchAdded[strId] || {};
-            const added = byAccount[acctId || "unknown"] || {};
-            const isConfigured = configuredSet.has(strId);
-            if (!spoofEntry && !acctEarned && !prevAcctEarned && !isConfigured && !hiddenSet && Object.keys(added).length === 0) return;
-
             const spoofAll = spoofEntry === "all";
             const spoofSet = Array.isArray(spoofEntry) ? new Set(spoofEntry) : null;
-            const prevAch = user.achievements || {};
-            const nextAch = { ...prevAch };
+            const isConfigured = configuredSet.has(strId);
             const now = Math.floor(Date.now() / 1000);
-            let changed = false;
 
-            const wantKeys = new Set();
-            for (const g of schema.groups || []) {
-              for (const a of g.achievements || []) {
-                const k = String(a.internal_key);
-                const earnedHit = acctEarned && Object.prototype.hasOwnProperty.call(acctEarned, a.api_name);
-                const earnedTime = earnedHit ? acctEarned[a.api_name] : 0;
-                // The cache writer reserves this timestamp for manual entries.
-                const gameDated = earnedTime > 0 && earnedTime !== \(AchievementCatalog.manualUnlockTimestamp);
-                const hiddenHit = hiddenSet && hiddenSet.has(a.api_name);
-                if (hiddenHit && !gameDated) {
-                  // macSteam unlocked this one earlier and it is no longer
-                  // selected. Steam may still cache it as unlocked.
-                  if (nextAch[k]) {
-                    delete nextAch[k];
-                    changed = true;
+            for (const userQ of targets) {
+              const user = userQ && userQ.state && userQ.state.data;
+              if (!user) continue;
+              let acctId = null;
+              const steamIDStr = user.steamid || (typeof userQ.queryKey[3] === "string" ? userQ.queryKey[3] : null);
+              if (steamIDStr) {
+                try { acctId = (BigInt(steamIDStr) - 76561197960265728n).toString(); } catch {}
+              }
+              const acctEarned = acctId ? ((window.__macsteamAchEarnedByAcct || {})[acctId] || {})[strId] : null;
+              const prevAcctEarned = acctId ? ((previousEarned || {})[acctId] || {})[strId] : null;
+              const byAccount = window.__macsteamAchAdded[strId] || {};
+              const added = byAccount[acctId || "unknown"] || {};
+              if (!spoofEntry && !acctEarned && !prevAcctEarned && !isConfigured && !hiddenSet && Object.keys(added).length === 0) continue;
+
+              const prevAch = user.achievements || {};
+              const nextAch = { ...prevAch };
+              let changed = false;
+
+              const wantKeys = new Set();
+              for (const g of schema.groups || []) {
+                for (const a of g.achievements || []) {
+                  const k = String(a.internal_key);
+                  const earnedHit = acctEarned && Object.prototype.hasOwnProperty.call(acctEarned, a.api_name);
+                  const earnedTime = earnedHit ? acctEarned[a.api_name] : 0;
+                  // The cache writer reserves this timestamp for manual entries.
+                  const gameDated = earnedTime > 0 && earnedTime !== \(AchievementCatalog.manualUnlockTimestamp);
+                  const hiddenHit = hiddenSet && hiddenSet.has(a.api_name);
+                  if (hiddenHit && !gameDated) {
+                    // macSteam unlocked or locally locked this achievement and it is
+                    // no longer selected. Steam may still cache it in memory.
+                    if (nextAch[k]) {
+                      delete nextAch[k];
+                      changed = true;
+                    }
+                    continue;
                   }
-                  continue;
+                  const spoofHit = spoofAll || (spoofSet && spoofSet.has(a.api_name));
+                  const wasEarnedLocally = Boolean(prevAcctEarned && Object.prototype.hasOwnProperty.call(prevAcctEarned, a.api_name));
+                  if (!earnedHit && !spoofHit && wasEarnedLocally && nextAch[k]) {
+                    delete nextAch[k];
+                    delete added[k];
+                    changed = true;
+                    continue;
+                  }
+                  if (earnedHit || spoofHit) {
+                    wantKeys.add(k);
+                    if (!nextAch[k]?.unlocked || (gameDated && added[k] && nextAch[k].unlock_time !== earnedTime)) {
+                      const t = earnedHit ? earnedTime : now;
+                      nextAch[k] = { ...nextAch[k], internal_key: a.internal_key, unlocked: true, unlock_time: t };
+                      if (!earnedHit || (spoofHit && !gameDated)) added[k] = true;
+                      changed = true;
+                    }
+                    if (gameDated) delete added[k];
+                  }
                 }
-                const spoofHit = spoofAll || (spoofSet && spoofSet.has(a.api_name));
-                const wasEarnedLocally = Boolean(prevAcctEarned && Object.prototype.hasOwnProperty.call(prevAcctEarned, a.api_name));
-                if (!earnedHit && !spoofHit && wasEarnedLocally && nextAch[k]) {
+              }
+              for (const k of Object.keys(added)) {
+                if (!wantKeys.has(k)) {
                   delete nextAch[k];
                   delete added[k];
                   changed = true;
-                  continue;
-                }
-                if (earnedHit || spoofHit) {
-                  wantKeys.add(k);
-                  if (!nextAch[k]?.unlocked || (gameDated && added[k] && nextAch[k].unlock_time !== earnedTime)) {
-                    const t = earnedHit ? earnedTime : now;
-                    nextAch[k] = { ...nextAch[k], internal_key: a.internal_key, unlocked: true, unlock_time: t };
-                    if (!earnedHit || (spoofHit && !gameDated)) added[k] = true;
-                    changed = true;
-                  }
-                  if (gameDated) delete added[k];
                 }
               }
-            }
-            for (const k of Object.keys(added)) {
-              if (!wantKeys.has(k)) {
-                delete nextAch[k];
-                delete added[k];
-                changed = true;
-              }
-            }
 
-            byAccount[acctId || "unknown"] = added;
-            window.__macsteamAchAdded[strId] = byAccount;
-            const prevGroups = user.groups || {};
-            const nextGroups = { ...prevGroups };
-            for (const g of schema.groups || []) {
-              const gid = String(g.id);
-              const achs = g.achievements || [];
-              let completed = 0;
-              for (const a of achs) {
-                const entry = nextAch[String(a.internal_key)];
-                if (entry && entry.unlocked) completed++;
+              byAccount[acctId || "unknown"] = added;
+              window.__macsteamAchAdded[strId] = byAccount;
+              const prevGroups = user.groups || {};
+              const nextGroups = { ...prevGroups };
+              for (const g of schema.groups || []) {
+                const gid = String(g.id);
+                const achs = g.achievements || [];
+                let completed = 0;
+                for (const a of achs) {
+                  const entry = nextAch[String(a.internal_key)];
+                  if (entry && entry.unlocked) completed++;
+                }
+                const isComp = achs.length > 0 && completed >= achs.length;
+                const prevG = prevGroups[gid] || { groupid: g.id };
+                const wantAchievable = Boolean(prevG.is_achievable) || isConfigured || g.dlcappid === 0 || (g.dlcappid > 0 && configuredSet.has(String(g.dlcappid))) || completed > 0 || Boolean(spoofEntry);
+                if (!prevGroups[gid] || prevG.is_achievable !== wantAchievable || prevG.completed_achievements !== completed || prevG.is_completed !== isComp) {
+                  nextGroups[gid] = {
+                    ...prevG,
+                    groupid: g.id,
+                    is_achievable: wantAchievable,
+                    completed_achievements: completed,
+                    is_completed: isComp,
+                  };
+                  changed = true;
+                }
               }
-              const isComp = achs.length > 0 && completed >= achs.length;
-              const prevG = prevGroups[gid] || { groupid: g.id };
-              const wantAchievable = Boolean(prevG.is_achievable) || isConfigured || g.dlcappid === 0 || (g.dlcappid > 0 && configuredSet.has(String(g.dlcappid))) || completed > 0 || Boolean(spoofEntry);
-              if (!prevGroups[gid] || prevG.is_achievable !== wantAchievable || prevG.completed_achievements !== completed || prevG.is_completed !== isComp) {
-                nextGroups[gid] = {
-                  ...prevG,
-                  groupid: g.id,
-                  is_achievable: wantAchievable,
-                  completed_achievements: completed,
-                  is_completed: isComp,
-                };
-                changed = true;
-              }
-            }
 
-            if (changed) {
-              window.__macsteamQApplying = true;
-              try { qc.setQueryData(userQ.queryKey, { ...user, achievements: nextAch, groups: nextGroups }); }
-              finally { window.__macsteamQApplying = false; }
+              if (changed) {
+                window.__macsteamQApplying = true;
+                try { qc.setQueryData(userQ.queryKey, { ...user, achievements: nextAch, groups: nextGroups }); }
+                finally { window.__macsteamQApplying = false; }
+              }
             }
           };
 
           window.__macsteamApplyForApp = applyForApp;
-          if (!window.__macsteamQCSubscribed) {
-            window.__macsteamQCSubscribed = true;
+          if (!window.__macsteamQCSubscribedV2) {
+            window.__macsteamQCSubscribedV2 = true;
             qc.getQueryCache().subscribe((event) => {
               if (window.__macsteamQApplying) return;
               const key = event && event.query && event.query.queryKey;
               if (!Array.isArray(key) || key[0] !== "achievements") return;
-              if (key[2] !== "user_achievements" && key[2] !== "schema" && key[2] !== "schema_v2") return;
+              if (key[2] !== "user_achievements" && key[2] !== "local_user_achievements" && key[2] !== "schema" && key[2] !== "schema_v2") return;
               if (typeof window.__macsteamApplyForApp === "function") {
                 window.__macsteamApplyForApp(String(key[1]));
               }

@@ -20,6 +20,53 @@ enum AchievementSpoofState {
         Paths.configDir.appendingPathComponent("achievement-spoof.state")
     }
 
+    static var lockedFileURL: URL {
+        Paths.configDir.appendingPathComponent("achievement-locked.json")
+    }
+
+    static func lockedMap(from url: URL = lockedFileURL) -> [String: [String]] {
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String: [String]].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    static func recordLocked(appID: Int, ids: Set<String>, url: URL = lockedFileURL) {
+        guard appID > 0, !ids.isEmpty else { return }
+        var map = lockedMap(from: url)
+        let key = String(appID)
+        var set = Set(map[key] ?? [])
+        set.formUnion(ids)
+        map[key] = set.sorted()
+        saveLockedMap(map, to: url)
+    }
+
+    static func clearLocked(appID: Int, ids: Set<String>, url: URL = lockedFileURL) {
+        guard appID > 0, !ids.isEmpty else { return }
+        var map = lockedMap(from: url)
+        let key = String(appID)
+        guard var set = map[key].map(Set.init), !set.isEmpty else { return }
+        let before = set.count
+        set.subtract(ids)
+        guard set.count != before else { return }
+        if set.isEmpty {
+            map.removeValue(forKey: key)
+        } else {
+            map[key] = set.sorted()
+        }
+        saveLockedMap(map, to: url)
+    }
+
+    private static func saveLockedMap(_ map: [String: [String]], to url: URL) {
+        try? Paths.ensureDir(url.deletingLastPathComponent())
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let data = try? encoder.encode(map) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
     static func records() -> [AchievementSpoofRecord] {
         guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else {
             return []
@@ -78,6 +125,18 @@ enum AchievementSpoofState {
                     continue
                 }
                 byApp[record.appID, default: []].insert(definition.id)
+            }
+        }
+        for (appKey, ids) in lockedMap() {
+            guard let appID = Int(appKey), appID > 0 else { continue }
+            let selected: Set<String>
+            if let selection = selections[appID] {
+                selected = selection.all ? Set(ids) : Set(selection.ids)
+            } else {
+                selected = []
+            }
+            for id in ids where !selected.contains(id) {
+                byApp[appID, default: []].insert(id)
             }
         }
         var result: [String: [String]] = [:]
