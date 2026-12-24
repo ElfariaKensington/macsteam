@@ -450,6 +450,7 @@
     source.textContent = label;
     toast(message || (ok ? "Saved and applied."
       : "macSteam could not save the selection."), !ok);
+    if (ok && panelActive) await loadPanel();
   }
 
   async function clearPanelSelection() {

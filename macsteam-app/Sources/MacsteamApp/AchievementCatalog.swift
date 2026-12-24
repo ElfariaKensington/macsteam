@@ -86,6 +86,65 @@ enum AchievementCatalog {
         })
     }
 
+    /// Clears selected achievement bits and unlock timestamps from the local
+    /// UserGameStats cache file so unchecking already-unlocked achievements works locally.
+    static func clearLocalUnlocks(appID: Int, ids: Set<String>,
+                                  definitions: [AchievementDefinition],
+                                  steamRoot: URL = Paths.steamRoot) throws -> Int {
+        guard !ids.isEmpty,
+              let accountID = SteamLibrary.recentAccountID(steamRoot: steamRoot) else { return 0 }
+        let url = steamRoot.appendingPathComponent("appcache/stats/UserGameStats_\(accountID)_\(appID).bin")
+        guard let raw = try? Data(contentsOf: url),
+              case .section(var rootChildren) = try? BKV.parse(raw) else { return 0 }
+
+        var byStat: [UInt32: [Int]] = [:]
+        for def in definitions where ids.contains(def.id) && (0..<32).contains(def.bit) {
+            byStat[def.statID, default: []].append(def.bit)
+        }
+        guard !byStat.isEmpty else { return 0 }
+
+        var cleared = 0
+        for i in rootChildren.indices {
+            guard let statID = UInt32(rootChildren[i].0),
+                  let bitsToClear = byStat[statID],
+                  case .section(var statChildren) = rootChildren[i].1 else { continue }
+
+            var statClearedBits: Set<Int> = []
+            for j in statChildren.indices {
+                if statChildren[j].0 == "data", case .int(let mask) = statChildren[j].1 {
+                    var updated = UInt32(bitPattern: mask)
+                    for bit in bitsToClear {
+                        let flag = UInt32(1) << UInt32(bit)
+                        if updated & flag != 0 {
+                            updated &= ~flag
+                            statClearedBits.insert(bit)
+                        }
+                    }
+                    if !statClearedBits.isEmpty {
+                        statChildren[j].1 = .int(Int32(bitPattern: updated))
+                    }
+                }
+            }
+            if !statClearedBits.isEmpty {
+                for j in statChildren.indices where statChildren[j].0 == "AchievementTimes" {
+                    if case .section(let times) = statChildren[j].1 {
+                        let filtered = times.filter { entry in
+                            guard let bit = Int(entry.0) else { return true }
+                            return !statClearedBits.contains(bit)
+                        }
+                        statChildren[j].1 = .section(filtered)
+                    }
+                }
+                rootChildren[i].1 = .section(statChildren)
+                cleared += statClearedBits.count
+            }
+        }
+        guard cleared > 0 else { return 0 }
+        let encoded = BKV.serialize(.section(rootChildren), rootName: "cache")
+        try encoded.write(to: url, options: .atomic)
+        return cleared
+    }
+
     static func parse(_ root: BKVNode) -> [AchievementDefinition] {
         guard let stats = root.child("stats")?.children else { return [] }
         var definitions: [AchievementDefinition] = []

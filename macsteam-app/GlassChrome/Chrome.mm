@@ -304,7 +304,20 @@ void msDraw(MSChrome *s,MSLayout l,CGContextRef art,CGImageRef icon,const char *
         auto panel=drawSidebarSurface(ctx,out,tc,l.panelWidth-20,l.sidebar/l.panelWidth,true,s->window.cornerRadius,&nav.config);
         nav.arrange(panel);
         nav.tick(dt,l.reduceMotion);
+        auto firstTopLens=out.glassTopLens.size();
         nav.draw(ctx,out,l.count,{l.accentR,l.accentG,l.accentB,1});
+        if(nav.lift>0.f){
+            const float t=nav.lift;
+            for(size_t i=firstTopLens;i<out.glassTopLens.size();++i){
+                auto &g=out.glassTopLens[i];
+                // Prismatic Crystal optics on the lifted/dragged sidebar selection bubble.
+                g.refractionHeight=4.2f+7.3f*t;
+                g.refractionAmount=5.2f+22.8f*t;
+                g.dispersion=.85f+2.75f*t;
+                g.saturation=1.04f+.42f*t;
+                g.rimHighlightAmount=(ctx.darkMode?.10f:.34f)+(ctx.darkMode?.22f:.16f)*t;
+            }
+        }
         float y=panel.bottom()-34;
         out.uiOverlayRects.push_back(makeRectCmd(ctx,{panel.x+14,y-32,panel.w-28,1},0,tc.separator));
         if(!w.icon)w.icon=image(icon);

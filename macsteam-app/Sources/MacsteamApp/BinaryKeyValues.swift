@@ -65,6 +65,65 @@ enum BKV {
         return node
     }
 
+    static func serialize(_ root: BKVNode, rootName: String = "cache") -> Data {
+        var bytes: [UInt8] = []
+        writeNode(name: rootName, node: root, into: &bytes)
+        bytes.append(8) // root terminator
+        return Data(bytes)
+    }
+
+    private static func writeNode(name: String, node: BKVNode, into bytes: inout [UInt8]) {
+        switch node {
+        case .section(let children):
+            bytes.append(0)
+            bytes.append(contentsOf: name.utf8)
+            bytes.append(0)
+            for (childName, childNode) in children {
+                writeNode(name: childName, node: childNode, into: &bytes)
+            }
+            bytes.append(8)
+        case .string(let value):
+            bytes.append(1)
+            bytes.append(contentsOf: name.utf8)
+            bytes.append(0)
+            bytes.append(contentsOf: value.utf8)
+            bytes.append(0)
+        case .int(let value):
+            bytes.append(2)
+            bytes.append(contentsOf: name.utf8)
+            bytes.append(0)
+            appendUInt32(UInt32(bitPattern: value), into: &bytes)
+        case .float(let value):
+            bytes.append(3)
+            bytes.append(contentsOf: name.utf8)
+            bytes.append(0)
+            appendUInt32(value.bitPattern, into: &bytes)
+        case .uint64(let value):
+            bytes.append(7)
+            bytes.append(contentsOf: name.utf8)
+            bytes.append(0)
+            appendUInt64(value, into: &bytes)
+        case .int64(let value):
+            bytes.append(10)
+            bytes.append(contentsOf: name.utf8)
+            bytes.append(0)
+            appendUInt64(UInt64(bitPattern: value), into: &bytes)
+        }
+    }
+
+    private static func appendUInt32(_ value: UInt32, into bytes: inout [UInt8]) {
+        bytes.append(UInt8(value & 0xff))
+        bytes.append(UInt8((value >> 8) & 0xff))
+        bytes.append(UInt8((value >> 16) & 0xff))
+        bytes.append(UInt8((value >> 24) & 0xff))
+    }
+
+    private static func appendUInt64(_ value: UInt64, into bytes: inout [UInt8]) {
+        for shift in stride(from: 0, to: 64, by: 8) {
+            bytes.append(UInt8((value >> shift) & 0xff))
+        }
+    }
+
     private static func parseNode(_ bytes: inout [UInt8], _ offset: inout Int,
                                   depth: Int) throws -> (String, BKVNode)? {
         guard depth <= 64 else { throw BKVError.truncated }

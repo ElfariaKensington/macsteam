@@ -305,6 +305,12 @@ final class PropertiesAchievementHandler {
                 let earned = AchievementCatalog.earnedIDs(appID: appID, definitions: definitions)
                 let current = store.config.achievementSelection(for: appID)
                 let configuredIDs = Set(current?.ids ?? [])
+                let chosenSet = Set(chosen)
+                let removedEarned = earned.subtracting(chosenSet)
+                let clearedLocal = removedEarned.isEmpty
+                    ? 0
+                    : try AchievementCatalog.clearLocalUnlocks(
+                        appID: appID, ids: removedEarned, definitions: definitions)
                 let manual = chosen.filter {
                     !earned.contains($0) || current?.all == true || configuredIDs.contains($0)
                 }
@@ -321,8 +327,12 @@ final class PropertiesAchievementHandler {
                     nil, nil, true)
 
                 var message: String
-                if manual.isEmpty {
-                    message = "No manual achievement unlocks are selected."
+                if !manual.isEmpty && clearedLocal > 0 {
+                    message = "Updated achievements (\(manual.count) unlocked, \(clearedLocal) locked)."
+                } else if clearedLocal > 0 {
+                    message = "Locked \(clearedLocal) achievement\(clearedLocal == 1 ? "" : "s") locally."
+                } else if manual.isEmpty {
+                    message = "No achievement changes to apply."
                 } else {
                     message = "Applied \(manual.count) manual achievement unlock\(manual.count == 1 ? "" : "s")."
                 }
@@ -714,10 +724,11 @@ final class SteamQueryCacheAchievementBridge {
             const hiddenEntry = (window.__macsteamAchHiddenMap || {})[strId];
             const hiddenSet = Array.isArray(hiddenEntry) ? new Set(hiddenEntry) : null;
             const acctEarned = acctId ? ((window.__macsteamAchEarnedByAcct || {})[acctId] || {})[strId] : null;
+            const prevAcctEarned = acctId ? ((previousEarned || {})[acctId] || {})[strId] : null;
             const byAccount = window.__macsteamAchAdded[strId] || {};
             const added = byAccount[acctId || "unknown"] || {};
             const isConfigured = configuredSet.has(strId);
-            if (!spoofEntry && !acctEarned && !isConfigured && !hiddenSet && Object.keys(added).length === 0) return;
+            if (!spoofEntry && !acctEarned && !prevAcctEarned && !isConfigured && !hiddenSet && Object.keys(added).length === 0) return;
 
             const spoofAll = spoofEntry === "all";
             const spoofSet = Array.isArray(spoofEntry) ? new Set(spoofEntry) : null;
@@ -745,6 +756,13 @@ final class SteamQueryCacheAchievementBridge {
                   continue;
                 }
                 const spoofHit = spoofAll || (spoofSet && spoofSet.has(a.api_name));
+                const wasEarnedLocally = Boolean(prevAcctEarned && Object.prototype.hasOwnProperty.call(prevAcctEarned, a.api_name));
+                if (!earnedHit && !spoofHit && wasEarnedLocally && nextAch[k]) {
+                  delete nextAch[k];
+                  delete added[k];
+                  changed = true;
+                  continue;
+                }
                 if (earnedHit || spoofHit) {
                   wantKeys.add(k);
                   if (!nextAch[k]?.unlocked || (gameDated && added[k] && nextAch[k].unlock_time !== earnedTime)) {

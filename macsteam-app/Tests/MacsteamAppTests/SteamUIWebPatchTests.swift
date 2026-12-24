@@ -65,4 +65,53 @@ final class SteamUIWebPatchTests: XCTestCase {
         XCTAssertEqual(events.count, 3)
         XCTAssertEqual(SteamLibraryActivation.probeAppID(previous: events[2].0, current: events[2].1), 480)
     }
+
+    func testBKVSerializeAndClearLocalUnlocks() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macsteam-ach-clear-\(UUID().uuidString)", isDirectory: true)
+        let statsDir = dir.appendingPathComponent("appcache/stats", isDirectory: true)
+        let userdata = dir.appendingPathComponent("userdata/12345/config", isDirectory: true)
+        try FileManager.default.createDirectory(at: statsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: userdata, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let configDir = dir.appendingPathComponent("config", isDirectory: true)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
+        let loginUsers = """
+        "users"
+        {
+            "76561197960278073"
+            {
+                "MostRecent" "1"
+            }
+        }
+        """
+        try loginUsers.write(to: configDir.appendingPathComponent("loginusers.vdf"), atomically: true, encoding: .utf8)
+
+        // Bits 1 and 3 set (0b1010 = 10)
+        let root: BKVNode = .section([
+            ("crc", .int(42)),
+            ("PendingChanges", .int(0)),
+            ("5", .section([
+                ("data", .int(0b1010)),
+                ("AchievementTimes", .section([
+                    ("1", .int(1700000001)),
+                    ("3", .int(1700000003)),
+                ]))
+            ]))
+        ])
+        let statsURL = statsDir.appendingPathComponent("UserGameStats_12345_264710.bin")
+        try BKV.serialize(root, rootName: "cache").write(to: statsURL)
+
+        let defs = [
+            AchievementDefinition(id: "ACH_ONE", statID: 5, bit: 1, name: "One", detail: "", hidden: false, permission: 0),
+            AchievementDefinition(id: "ACH_THREE", statID: 5, bit: 3, name: "Three", detail: "", hidden: false, permission: 0),
+        ]
+        XCTAssertEqual(AchievementCatalog.earnedIDs(appID: 264710, definitions: defs, steamRoot: dir), ["ACH_ONE", "ACH_THREE"])
+
+        let cleared = try AchievementCatalog.clearLocalUnlocks(
+            appID: 264710, ids: ["ACH_ONE"], definitions: defs, steamRoot: dir)
+        XCTAssertEqual(cleared, 1)
+        XCTAssertEqual(AchievementCatalog.earnedIDs(appID: 264710, definitions: defs, steamRoot: dir), ["ACH_THREE"])
+    }
 }
