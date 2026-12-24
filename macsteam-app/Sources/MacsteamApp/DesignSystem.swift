@@ -811,11 +811,18 @@ final class GlassSearchField: NSView {
         }
         NotificationCenter.default.addObserver(self, selector: #selector(lostKey),
                                                name: NSWindow.didResignKeyNotification, object: window)
-        fieldMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
+        fieldMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self, let win = self.window, event.window === win else { return event }
             let p = self.convert(event.locationInWindow, from: nil)
-            guard self.bounds.contains(p) else { return event }
-            self.beginFieldTracking(event)
+            if self.bounds.contains(p) {
+                if event.type == .leftMouseDown {
+                    self.focused = true
+                    self.beginFieldTracking(event)
+                }
+            } else if self.focused || self.field.currentEditor() != nil || win.firstResponder === self.field {
+                win.makeFirstResponder(nil)
+                self.focused = false
+            }
             return event
         }
         surface.fitControl(self)
@@ -838,6 +845,7 @@ final class GlassSearchField: NSView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(field)
+        focused = true
         beginFieldTracking(event)
     }
 
