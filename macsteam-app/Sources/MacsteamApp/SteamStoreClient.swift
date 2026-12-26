@@ -87,16 +87,23 @@ actor SteamStoreClient {
         }
         guard !missing.isEmpty else { return result }
 
-        guard let url = Self.getItemsURL(for: missing) else { return result }
-        do {
-            let (data, response) = try await session.data(from: url)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return result }
-            for (id, info) in Self.parseGetItems(data) {
-                metaCache[id] = MetaRecord(info: info, fetchedAt: now)
-                result[id] = info
-            }
-            saveMetaCache()
-        } catch {}
+        missing.sort()
+        let batchSize = 50
+        var updated = false
+        for start in stride(from: 0, to: missing.count, by: batchSize) {
+            let chunk = Array(missing[start..<min(start + batchSize, missing.count)])
+            guard let url = Self.getItemsURL(for: chunk) else { continue }
+            do {
+                let (data, response) = try await session.data(from: url)
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { continue }
+                for (id, info) in Self.parseGetItems(data) {
+                    metaCache[id] = MetaRecord(info: info, fetchedAt: now)
+                    result[id] = info
+                    updated = true
+                }
+            } catch {}
+        }
+        if updated { saveMetaCache() }
         return result
     }
 

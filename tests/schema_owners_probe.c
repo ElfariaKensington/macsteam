@@ -34,9 +34,25 @@ static void test_extract(void) {
     assert(extract_steamids(NULL, ids, 8, &state) == 0);
 }
 
+static void test_bulk_tracked_apps(void) {
+    // Regression: bulk-imported libraries exceed 256 tracked apps.
+    for (int i = 0; i < 400; i++) {
+        int app = 500000 + i;
+        uint64_t owner = STEAMID64_BASE + 100000ULL + (uint64_t)i;
+        sx_schema_owners_set_preferred(app, owner);
+        assert(sx_schema_owners_preferred(app) == owner);
+    }
+    // Verify early and late entries survived realloc and blacklist clears preferred.
+    assert(sx_schema_owners_preferred(500000) == STEAMID64_BASE + 100000ULL);
+    assert(sx_schema_owners_preferred(500399) == STEAMID64_BASE + 100399ULL);
+    sx_schema_owners_blacklist(500399, STEAMID64_BASE + 100399ULL);
+    assert(sx_schema_owners_preferred(500399) == 0);
+}
+
 int main(void) {
     sx_log_level = SX_LVL_WARN;
     test_extract();
+    test_bulk_tracked_apps();
     puts("Schema owner extraction checks passed");
     return 0;
 }

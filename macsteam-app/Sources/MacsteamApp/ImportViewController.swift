@@ -388,11 +388,17 @@ final class ImportViewController: NSViewController {
 
     func appendLoadedPlans(_ plans: [ImportPlan], failures: [String]) {
         var existingApps = Set(items.compactMap(\.mainAppID))
+        var skippedDirs: [URL] = []
         for plan in plans {
             if let app = plan.mainAppID, !existingApps.insert(app).inserted {
+                skippedDirs.append(plan.extractDir)
                 continue
             }
             items.append(plan)
+        }
+        let retainedDirs = Set(items.map(\.extractDir))
+        for dir in Set(skippedDirs) where !retainedDirs.contains(dir) {
+            ZipImporter.cleanup(dir)
         }
         reviewTable.reloadData()
         repushCachedArt()
@@ -609,7 +615,10 @@ final class ImportViewController: NSViewController {
 
         setBusy(true, status: "Applying import…")
 
-        let allManifests = selected.flatMap(\.manifestFiles)
+        var seenManifestNames = Set<String>()
+        let allManifests = selected.flatMap(\.manifestFiles).filter {
+            seenManifestNames.insert($0.lastPathComponent.lowercased()).inserted
+        }
         let plans = selected
         Task {
             let copyResult: Result<Int, Error>
@@ -639,7 +648,7 @@ final class ImportViewController: NSViewController {
 
                     let g = plans.count
                     self.batchGeneration += 1
-                    for item in self.items { ZipImporter.cleanup(item.extractDir) }
+                    for dir in Set(self.items.map(\.extractDir)) { ZipImporter.cleanup(dir) }
                     self.items.removeAll()
                     self.reviewUndoManager.removeAllActions()
                     self.reviewTable.reloadData()

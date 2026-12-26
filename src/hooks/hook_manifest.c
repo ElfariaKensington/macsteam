@@ -9,9 +9,11 @@
 #include <string.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CFNetwork/CFNetwork.h>
+#include <time.h>
 
-#define MANIFEST_API_FMT "https://manifest.manifestdex.com/%llu"
-#define MANIFEST_UA      "ManifestDeX/1.0"
+#define MANIFEST_API_FMT    "https://manifest.manifestdex.com/%llu"
+#define MANIFEST_UA         "ManifestDeX/1.0"
+#define MANIFEST_TIMEOUT_NS (10LL * 1000000000LL)
 
 static void *orig_GetManifestRequestCode = NULL;
 
@@ -34,6 +36,29 @@ static int parse_manifest_code(const char *body, uint64_t *out_code) {
     if (errno == ERANGE || !code) return -1;
     *out_code = (uint64_t)code;
     return 0;
+}
+
+static int64_t monotonic_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+typedef struct {
+    int done;
+    int errored;
+} sx_manifest_stream_ctx_t;
+
+static void manifest_stream_cb(CFReadStreamRef stream, CFStreamEventType type, void *info) {
+    (void)stream;
+    sx_manifest_stream_ctx_t *ctx = (sx_manifest_stream_ctx_t *)info;
+    if (!ctx) return;
+    if (type == kCFStreamEventErrorOccurred) {
+        ctx->errored = 1;
+        ctx->done = 1;
+    } else if (type == kCFStreamEventEndEncountered) {
+        ctx->done = 1;
+    }
 }
 
 // Fetch manifest request code from the remote API. Returns 0 on success.
@@ -59,7 +84,18 @@ static int fetch_manifest_code(uint64_t manifest_id, uint64_t *out_code) {
     CFRelease(req);
     if (!stream) return -1;
 
+    sx_manifest_stream_ctx_t ctx = {0, 0};
+    CFStreamClientContext client_ctx = {0, &ctx, NULL, NULL, NULL};
+    CFOptionFlags events = kCFStreamEventHasBytesAvailable |
+                           kCFStreamEventErrorOccurred |
+                           kCFStreamEventEndEncountered;
+    CFStringRef mode = CFSTR("com.macsteam.manifest.fetch");
+    CFReadStreamSetClient(stream, events, manifest_stream_cb, &client_ctx);
+    CFReadStreamScheduleWithRunLoop(stream, CFRunLoopGetCurrent(), mode);
+
     if (!CFReadStreamOpen(stream)) {
+        CFReadStreamUnscheduleFromRunLoop(stream, CFRunLoopGetCurrent(), mode);
+        CFReadStreamSetClient(stream, kCFStreamEventNone, NULL, NULL);
         CFRelease(stream);
         return -1;
     }
@@ -67,10 +103,31 @@ static int fetch_manifest_code(uint64_t manifest_id, uint64_t *out_code) {
     UInt8 buf[64];
     CFIndex total = 0;
     int read_failed = 0;
+    int64_t deadline = monotonic_ns() + MANIFEST_TIMEOUT_NS;
+
     while (total < (CFIndex)(sizeof(buf) - 1)) {
-        CFIndex n = CFReadStreamRead(stream, buf + total, (CFIndex)(sizeof(buf) - 1) - total);
-        if (n <= 0) { read_failed = n < 0; break; }
-        total += n;
+        if (CFReadStreamHasBytesAvailable(stream)) {
+            CFIndex n = CFReadStreamRead(stream, buf + total, (CFIndex)(sizeof(buf) - 1) - total);
+            if (n < 0) { read_failed = 1; break; }
+            if (n == 0) break;
+            total += n;
+            continue;
+        }
+        if (ctx.done) {
+            if (ctx.errored) read_failed = 1;
+            break;
+        }
+        CFStreamStatus st = CFReadStreamGetStatus(stream);
+        if (st == kCFStreamStatusAtEnd) break;
+        if (st == kCFStreamStatusError) { read_failed = 1; break; }
+        int64_t rem = deadline - monotonic_ns();
+        if (rem <= 0) {
+            read_failed = 1;
+            break;
+        }
+        double step = (double)rem / 1e9;
+        if (step > 0.25) step = 0.25;
+        CFRunLoopRunInMode(mode, step, true);
     }
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -79,6 +136,8 @@ static int fetch_manifest_code(uint64_t manifest_id, uint64_t *out_code) {
 #pragma clang diagnostic pop
     CFIndex status = response ? CFHTTPMessageGetResponseStatusCode(response) : 0;
     if (response) CFRelease(response);
+    CFReadStreamUnscheduleFromRunLoop(stream, CFRunLoopGetCurrent(), mode);
+    CFReadStreamSetClient(stream, kCFStreamEventNone, NULL, NULL);
     CFReadStreamClose(stream);
     CFRelease(stream);
 

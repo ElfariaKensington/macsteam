@@ -4,30 +4,37 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <pthread.h>
 #include <sys/stat.h>
 
 int sx_log_level = SX_LVL_INFO;
 FILE *sx_log_file = NULL;
 
-#define SX_ONCE_CAP 256
+#define SX_ONCE_CAP 4096
 struct sx_once_entry { const void *site; unsigned long key; int used; };
 static struct sx_once_entry sx_once_tbl[SX_ONCE_CAP];
+static pthread_mutex_t sx_once_mu = PTHREAD_MUTEX_INITIALIZER;
 
 int sx_log_once_seen(const void *site, unsigned long key) {
     unsigned long h = ((unsigned long)(uintptr_t)site * 2654435761UL) ^
                       (key * 40503UL);
+    pthread_mutex_lock(&sx_once_mu);
     for (int probe = 0; probe < SX_ONCE_CAP; probe++) {
-        int i = (int)((h + (unsigned long)probe) % SX_ONCE_CAP);
+        int i = (int)((h + (unsigned long)probe) & (SX_ONCE_CAP - 1));
         if (!sx_once_tbl[i].used) {
             sx_once_tbl[i].site = site;
             sx_once_tbl[i].key  = key;
             sx_once_tbl[i].used = 1;
+            pthread_mutex_unlock(&sx_once_mu);
             return 1; // first time seen
         }
-        if (sx_once_tbl[i].site == site && sx_once_tbl[i].key == key)
+        if (sx_once_tbl[i].site == site && sx_once_tbl[i].key == key) {
+            pthread_mutex_unlock(&sx_once_mu);
             return 0; // already logged
+        }
     }
-    return 1; // table full, fail open (log it)
+    pthread_mutex_unlock(&sx_once_mu);
+    return 0; // table full, suppress duplicates instead of spamming disk
 }
 
 void sx_log_init(void) {

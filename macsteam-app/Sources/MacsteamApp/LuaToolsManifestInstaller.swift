@@ -51,6 +51,11 @@ enum LuaToolsManifestInstaller {
         } else {
             plans = [try ZipImporter.buildPlan(fromLua: source)]
         }
+        defer {
+            for dir in Set(plans.map(\.extractDir)) {
+                ZipImporter.cleanup(dir)
+            }
+        }
         guard let plan = plans.first(where: { $0.mainAppID == appID }) else {
             throw LuaToolsManifestInstallError.appMismatch(appID)
         }

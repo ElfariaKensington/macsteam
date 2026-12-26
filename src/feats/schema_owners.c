@@ -4,6 +4,7 @@
 #include "../util/log.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <CFNetwork/CFNetwork.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -18,7 +19,6 @@
 
 #define STEAMID64_BASE 76561197960265728ULL
 
-#define MAX_TRACKED_APPS  256
 #define MAX_BLACKLIST     64
 
 typedef struct {
@@ -29,13 +29,23 @@ typedef struct {
     time_t   cooldown_until;
 } app_owner_state_t;
 
-static app_owner_state_t g_states[MAX_TRACKED_APPS];
-static int g_state_count = 0;
+static pthread_mutex_t    g_states_mu = PTHREAD_MUTEX_INITIALIZER;
+static app_owner_state_t *g_states = NULL;
+static int                g_state_count = 0;
+static int                g_state_cap = 0;
 
-static app_owner_state_t *find_or_create(int appId) {
+// Caller must hold g_states_mu.
+static app_owner_state_t *find_or_create_locked(int appId) {
     for (int i = 0; i < g_state_count; i++)
         if (g_states[i].appId == appId) return &g_states[i];
-    if (g_state_count >= MAX_TRACKED_APPS) return NULL;
+    if (g_state_count >= g_state_cap) {
+        int cap = g_state_cap ? g_state_cap * 2 : 64;
+        app_owner_state_t *grown = (app_owner_state_t *)realloc(
+            g_states, (size_t)cap * sizeof(*grown));
+        if (!grown) return NULL;
+        g_states = grown;
+        g_state_cap = cap;
+    }
     app_owner_state_t *s = &g_states[g_state_count++];
     memset(s, 0, sizeof(*s));
     s->appId = appId;
@@ -186,15 +196,22 @@ static int extract_steamids(const char *html, uint64_t *out, int max,
 void sx_schema_owners_get(int appId, sx_owner_list_t *out) {
     out->count = 0;
     if (appId <= 0) return;
-    app_owner_state_t *s = find_or_create(appId);
-    if (!s) return;
 
     time_t now = time(NULL);
-    if (s->cooldown_until > now) {
-        SX_DBG("[schema_owners] app %d: on cooldown for %d more seconds",
-               appId, (int)(s->cooldown_until - now));
+    pthread_mutex_lock(&g_states_mu);
+    app_owner_state_t *s = find_or_create_locked(appId);
+    if (!s) {
+        pthread_mutex_unlock(&g_states_mu);
         return;
     }
+    if (s->cooldown_until > now) {
+        int rem = (int)(s->cooldown_until - now);
+        pthread_mutex_unlock(&g_states_mu);
+        SX_DBG("[schema_owners] app %d: on cooldown for %d more seconds",
+               appId, rem);
+        return;
+    }
+    pthread_mutex_unlock(&g_states_mu);
 
     // Try top-rated reviewers first (older accounts are far more likely to have
     // public game details), then supplement with most-recent reviewers up to
@@ -205,41 +222,55 @@ void sx_schema_owners_get(int appId, sx_owner_list_t *out) {
         char *html = fetch_reviews_html(appId, filters[i]);
         if (!html) continue;
         any_ok = 1;
+        pthread_mutex_lock(&g_states_mu);
+        s = find_or_create_locked(appId);
         out->count = extract_steamids_into(html, out->ids, out->count,
                                            SCHEMA_OWNERS_MAX, s);
+        pthread_mutex_unlock(&g_states_mu);
         free(html);
     }
 
+    pthread_mutex_lock(&g_states_mu);
+    s = find_or_create_locked(appId);
     if (!any_ok) {
+        if (s) s->cooldown_until = now + SCHEMA_OWNERS_COOLDOWN_MINUTES * 60;
+        pthread_mutex_unlock(&g_states_mu);
         SX_WARN("[schema_owners] app %d: reviews page request failed", appId);
-        s->cooldown_until = now + SCHEMA_OWNERS_COOLDOWN_MINUTES * 60;
         return;
     }
 
-    if (out->count == 0)
+    if (out->count == 0 && s)
         s->cooldown_until = now + SCHEMA_OWNERS_COOLDOWN_MINUTES * 60;
+    pthread_mutex_unlock(&g_states_mu);
 
     SX_DBG("[schema_owners] app %d: found %d reviewer(s)", appId, out->count);
 }
 
 void sx_schema_owners_blacklist(int appId, uint64_t owner) {
-    app_owner_state_t *s = find_or_create(appId);
-    if (!s) return;
-    if (is_blacklisted(s, owner)) return;
-    if (s->bl_count >= MAX_BLACKLIST) return;
+    pthread_mutex_lock(&g_states_mu);
+    app_owner_state_t *s = find_or_create_locked(appId);
+    if (!s || is_blacklisted(s, owner) || s->bl_count >= MAX_BLACKLIST) {
+        pthread_mutex_unlock(&g_states_mu);
+        return;
+    }
     s->blacklist[s->bl_count++] = owner;
     if (s->preferred == owner) s->preferred = 0;
+    pthread_mutex_unlock(&g_states_mu);
     SX_DBG("[schema_owners] app %d: blacklisted owner %llu", appId,
            (unsigned long long)owner);
 }
 
 void sx_schema_owners_set_preferred(int appId, uint64_t owner) {
-    app_owner_state_t *s = find_or_create(appId);
-    if (!s) return;
-    s->preferred = owner;
+    pthread_mutex_lock(&g_states_mu);
+    app_owner_state_t *s = find_or_create_locked(appId);
+    if (s) s->preferred = owner;
+    pthread_mutex_unlock(&g_states_mu);
 }
 
 uint64_t sx_schema_owners_preferred(int appId) {
-    app_owner_state_t *s = find_or_create(appId);
-    return s ? s->preferred : 0;
+    pthread_mutex_lock(&g_states_mu);
+    app_owner_state_t *s = find_or_create_locked(appId);
+    uint64_t pref = s ? s->preferred : 0;
+    pthread_mutex_unlock(&g_states_mu);
+    return pref;
 }

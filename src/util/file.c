@@ -109,6 +109,8 @@ int sx_file_steamui_main_js(const char *home, char *buf, size_t bufsz) {
     static const char kAnchor[] = "ShowCloudIssueDialog(";
     const size_t kAnchorLen = sizeof(kAnchor) - 1;
     int found = -1;
+    struct stat best_st;
+    memset(&best_st, 0, sizeof(best_st));
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         const char *name = ent->d_name;
@@ -120,17 +122,21 @@ int sx_file_steamui_main_js(const char *home, char *buf, size_t bufsz) {
         if (cn < 0 || (size_t)cn >= sizeof(candidate)) continue;
         if (stat(candidate, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < (1024 * 1024))
             continue;
+        if (found == 0 &&
+            (st.st_mtimespec.tv_sec < best_st.st_mtimespec.tv_sec ||
+             (st.st_mtimespec.tv_sec == best_st.st_mtimespec.tv_sec &&
+              st.st_mtimespec.tv_nsec <= best_st.st_mtimespec.tv_nsec))) {
+            continue;
+        }
         size_t flen = 0;
         uint8_t *data = sx_slurp_file(candidate, &flen);
         if (!data) continue;
         int match = memmem(data, flen, kAnchor, kAnchorLen) != NULL;
         free(data);
-        if (match) {
-            if ((size_t)cn < bufsz) {
-                memcpy(buf, candidate, (size_t)cn + 1);
-                found = 0;
-            }
-            break;
+        if (match && (size_t)cn < bufsz) {
+            memcpy(buf, candidate, (size_t)cn + 1);
+            best_st = st;
+            found = 0;
         }
     }
     closedir(d);

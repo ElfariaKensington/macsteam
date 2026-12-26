@@ -124,6 +124,46 @@ static int ach_app_add_id(sx_ach_app_t *app, const char *id) {
     return 0;
 }
 
+static sx_depot_group_t *dk_group_ensure(sx_config_t *cfg, int app_id) {
+    for (int i = 0; i < cfg->dk_count; i++) {
+        if (cfg->depot_keys[i].app_id == app_id) return &cfg->depot_keys[i];
+    }
+    if (cfg->dk_count >= cfg->dk_cap) {
+        int cap = cfg->dk_cap ? cfg->dk_cap * 2 : 64;
+        sx_depot_group_t *grown = (sx_depot_group_t *)realloc(
+            cfg->depot_keys, (size_t)cap * sizeof(*grown));
+        if (!grown) return NULL;
+        cfg->depot_keys = grown;
+        cfg->dk_cap = cap;
+    }
+    sx_depot_group_t *g = &cfg->depot_keys[cfg->dk_count++];
+    memset(g, 0, sizeof(*g));
+    g->app_id = app_id;
+    return g;
+}
+
+static int dk_group_upsert_depot(sx_depot_group_t *g, int depot_id, const char *key) {
+    if (!g || !key) return -1;
+    for (int i = 0; i < g->depot_count; i++) {
+        if (g->depots[i].depot_id == depot_id) {
+            snprintf(g->depots[i].key, sizeof(g->depots[i].key), "%s", key);
+            return 0;
+        }
+    }
+    if (g->depot_count >= g->depot_cap) {
+        int cap = g->depot_cap ? g->depot_cap * 2 : 8;
+        sx_depot_entry_t *grown = (sx_depot_entry_t *)realloc(
+            g->depots, (size_t)cap * sizeof(*grown));
+        if (!grown) return -1;
+        g->depots = grown;
+        g->depot_cap = cap;
+    }
+    sx_depot_entry_t *e = &g->depots[g->depot_count++];
+    e->depot_id = depot_id;
+    snprintf(e->key, sizeof(e->key), "%s", key);
+    return 0;
+}
+
 int sx_config_load(const char *path, sx_config_t *cfg) {
     if (!path || !cfg) return -1;
     memset(cfg, 0, sizeof(*cfg));
@@ -272,10 +312,16 @@ invalid_onlinefix:
                 while (*item == ' ') item++;
                 int rc = 0;
                 switch (section) {
-                case SEC_APPS:
-                    rc = append_int(&cfg->app_ids, &cfg->app_count, &app_cap, atoi(item)); break;
-                case SEC_PACKAGE_IDS:
-                    rc = append_int(&cfg->package_ids, &cfg->pkg_count, &pkg_cap, atoi(item)); break;
+                case SEC_APPS: {
+                    int id = atoi(item);
+                    if (id > 0) rc = append_int(&cfg->app_ids, &cfg->app_count, &app_cap, id);
+                    break;
+                }
+                case SEC_PACKAGE_IDS: {
+                    int id = atoi(item);
+                    if (id > 0) rc = append_int(&cfg->package_ids, &cfg->pkg_count, &pkg_cap, id);
+                    break;
+                }
                 default: break;
                 }
                 if (rc != 0)
@@ -292,33 +338,24 @@ invalid_onlinefix:
             continue;
         }
 
-        if (indent == 4 && section == SEC_DEPOT_KEYS && dk_current_app) {
+        if (indent == 4 && section == SEC_DEPOT_KEYS && dk_current_app > 0) {
             char key[64];
             if (key_before_colon(line, key, sizeof(key)) == 0) {
                 const char *val = value_after_colon(line);
-                if (val) {
-                    int dk_idx = -1;
-                    for (int i = 0; i < cfg->dk_count; i++) {
-                        if (cfg->depot_keys[i].app_id == dk_current_app) {
-                            dk_idx = i; break;
-                        }
+                int depot_id = atoi(key);
+                if (val && depot_id > 0) {
+                    sx_depot_group_t *group = dk_group_ensure(cfg, dk_current_app);
+                    if (!group) {
+                        SX_ERR("config: out of memory allocating depot_key group for app %d",
+                               dk_current_app);
+                        continue;
                     }
-                    if (dk_idx < 0 && cfg->dk_count < SX_CONFIG_MAX_DK) {
-                        dk_idx = cfg->dk_count++;
-                        cfg->depot_keys[dk_idx].app_id = dk_current_app;
-                        cfg->depot_keys[dk_idx].depot_count = 0;
-                    }
-                    if (dk_idx >= 0) {
-                        int dc = cfg->depot_keys[dk_idx].depot_count;
-                        if (dc < SX_CONFIG_MAX_DEPOTS) {
-                            cfg->depot_keys[dk_idx].depots[dc].depot_id = atoi(key);
-                            char tmp[67];
-                            snprintf(tmp, sizeof(tmp), "%s", val);
-                            strip_quotes(tmp);
-                            snprintf(cfg->depot_keys[dk_idx].depots[dc].key,
-                                     sizeof(cfg->depot_keys[dk_idx].depots[dc].key), "%s", tmp);
-                            cfg->depot_keys[dk_idx].depot_count++;
-                        }
+                    char tmp[67];
+                    snprintf(tmp, sizeof(tmp), "%s", val);
+                    strip_quotes(tmp);
+                    if (dk_group_upsert_depot(group, depot_id, tmp) != 0) {
+                        SX_ERR("config: out of memory allocating depot %s for app %d",
+                               key, dk_current_app);
                     }
                 }
             }
@@ -343,6 +380,9 @@ void sx_config_free(sx_config_t *cfg) {
         free(cfg->ach_apps[i].ids);
     }
     free(cfg->ach_apps); cfg->ach_apps = NULL; cfg->ach_app_count = 0;
+    for (int i = 0; i < cfg->dk_count; i++)
+        free(cfg->depot_keys[i].depots);
+    free(cfg->depot_keys); cfg->depot_keys = NULL; cfg->dk_count = 0; cfg->dk_cap = 0;
 }
 
 static int contains_int(const int *values, int count, int target) {
@@ -379,6 +419,31 @@ int sx_config_achievement_selected(sx_config_t *cfg, int app_id, const char *ach
     for (int i = 0; i < app->id_count; i++)
         if (strcmp(app->ids[i], ach_id) == 0) return 1;
     return 0;
+}
+
+const sx_depot_group_t *sx_config_depot_group(const sx_config_t *cfg, int app_id) {
+    if (!cfg) return NULL;
+    for (int i = 0; i < cfg->dk_count; i++) {
+        if (cfg->depot_keys[i].app_id == app_id)
+            return &cfg->depot_keys[i];
+    }
+    return NULL;
+}
+
+int sx_config_depot_keys_equal(const sx_config_t *a, const sx_config_t *b) {
+    if (!a || !b || a->dk_count != b->dk_count) return 0;
+    for (int i = 0; i < a->dk_count; i++) {
+        const sx_depot_group_t *ga = &a->depot_keys[i];
+        const sx_depot_group_t *gb = &b->depot_keys[i];
+        if (ga->app_id != gb->app_id || ga->depot_count != gb->depot_count)
+            return 0;
+        for (int j = 0; j < ga->depot_count; j++) {
+            if (ga->depots[j].depot_id != gb->depots[j].depot_id ||
+                strcmp(ga->depots[j].key, gb->depots[j].key) != 0)
+                return 0;
+        }
+    }
+    return 1;
 }
 
 int sx_config_app_depots(sx_config_t *cfg, int app_id, int *out, int max) {

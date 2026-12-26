@@ -5,6 +5,7 @@
 #include "../util/log.h"
 #include <string.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <pthread.h>
 
 typedef void *(*fn_EnsureCapacity)(void *buf, int num);
@@ -21,14 +22,16 @@ void sx_depot_set_helpers(uintptr_t ensure_capacity, uintptr_t seek_put) {
     g_seek_put        = (fn_SeekPut)seek_put;
 }
 
-#define MAX_TRACKED_DEPOTS 128
 #define REJECT_LOOP_THRESHOLD 8
 
-static struct {
+typedef struct {
     uint32_t depot_id;
     int count;
-} g_inject_count[MAX_TRACKED_DEPOTS];
+} sx_depot_inject_count_t;
+
+static sx_depot_inject_count_t *g_inject_count = NULL;
 static int g_inject_count_n = 0;
+static int g_inject_count_cap = 0;
 
 // Multiple worker threads hit this concurrently.
 static pthread_mutex_t g_inject_count_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -44,10 +47,21 @@ static int bump_inject_count(uint32_t depot_id) {
             break;
         }
     }
-    if (!done && g_inject_count_n < MAX_TRACKED_DEPOTS) {
-        g_inject_count[g_inject_count_n].depot_id = depot_id;
-        g_inject_count[g_inject_count_n].count = 1;
-        g_inject_count_n++;
+    if (!done) {
+        if (g_inject_count_n >= g_inject_count_cap) {
+            int new_cap = g_inject_count_cap ? g_inject_count_cap * 2 : 128;
+            sx_depot_inject_count_t *grown = (sx_depot_inject_count_t *)realloc(
+                g_inject_count, (size_t)new_cap * sizeof(*grown));
+            if (grown) {
+                g_inject_count = grown;
+                g_inject_count_cap = new_cap;
+            }
+        }
+        if (g_inject_count_n < g_inject_count_cap) {
+            g_inject_count[g_inject_count_n].depot_id = depot_id;
+            g_inject_count[g_inject_count_n].count = 1;
+            g_inject_count_n++;
+        }
     }
     pthread_mutex_unlock(&g_inject_count_lock);
     return n;

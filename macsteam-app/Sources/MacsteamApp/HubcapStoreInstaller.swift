@@ -73,9 +73,12 @@ final class HubcapStoreInstaller {
         _ = try LuaToolsManifestInstaller.installManifest(
             data: data, appID: appID, store: store,
             luaDirectory: luaDirectory, depotCache: depotCache)
-        // Marker so a failed activation retry doesn't spend another LuaTools download.
-        try Paths.ensureDir(receipt.deletingLastPathComponent())
-        try Data().write(to: receipt, options: .atomic)
+        // Ensure the receipt exists even if installManifest didn't write it, without
+        // overwriting the saved Lua file with an empty placeholder.
+        if !FileManager.default.fileExists(atPath: receipt.path) {
+            try Paths.ensureDir(receipt.deletingLastPathComponent())
+            try Data().write(to: receipt, options: .atomic)
+        }
     }
 
     private func installFromHubcap(appID: Int, receipt: URL) async throws {

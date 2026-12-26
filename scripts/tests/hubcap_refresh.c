@@ -167,6 +167,37 @@ int main(void) {
     assert(was_marked_dirty(99));
     assert(atomic_load(&sx_config_current)->app_count == 0);
 
+    // Bulk config (>256 DepotKeys groups) + depot key mutation diff check.
+    char *bulk = calloc(1, 131072);
+    assert(bulk);
+    size_t pos = 0;
+    pos += (size_t)snprintf(bulk + pos, 131072 - pos, "Apps:\n");
+    for (int i = 0; i < 300; i++)
+        pos += (size_t)snprintf(bulk + pos, 131072 - pos, "  - %d\n", 10000 + i);
+    pos += (size_t)snprintf(bulk + pos, 131072 - pos, "PackageIds:\n  - 20200\nDepotKeys:\n");
+    for (int i = 0; i < 300; i++)
+        pos += (size_t)snprintf(bulk + pos, 131072 - pos,
+            "  %d:\n    %d: %064x\n", 10000 + i, 10000 + i + 1, i + 1);
+    write_file("config.yaml", bulk);
+    const char *sixth = "66666666-6666-6666-6666-666666666666";
+    write_file("hubcap-refresh.request", sixth);
+    notify_post("com.macsteam.hubcap.refresh");
+    wait_for_ack(sixth);
+    sx_config_t *bulk_active = atomic_load(&sx_config_current);
+    assert(bulk_active->dk_count == 300);
+
+    // Mutate only a depot key inside group #299; snapshot must swap.
+    char *last_hex = strstr(bulk, "    10300: ");
+    assert(last_hex);
+    memcpy(last_hex + 11, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", 64);
+    write_file("config.yaml", bulk);
+    const char *seventh = "77777777-7777-7777-7777-777777777777";
+    write_file("hubcap-refresh.request", seventh);
+    notify_post("com.macsteam.hubcap.refresh");
+    wait_for_ack(seventh);
+    assert(atomic_load(&sx_config_current) != bulk_active);
+    free(bulk);
+
     const char *names[] = {"config.yaml", "hubcap-refresh.request", "hubcap-refresh.ack", "hubcap-runtime.apps"};
     for (size_t i = 0; i < sizeof(names)/sizeof(names[0]); i++) {
         char path[1024]; sx_macsteam_support_path(path, sizeof(path), scratch, names[i]); unlink(path);
@@ -174,6 +205,6 @@ int main(void) {
     rmdir(scratch);
     free(g_removed_app_ids);
     free(anchor); free(engine);
-    puts("Native activation: passed (Darwin notification, native refresh, addition, removal, empty list, acknowledgement, retry, re-entry, invalid request)");
+    puts("Native activation: passed (Darwin notification, native refresh, addition, removal, empty list, 300-group reload, depot-key diff, acknowledgement, retry, re-entry, invalid request)");
     return 0;
 }

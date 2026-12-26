@@ -107,6 +107,13 @@ static int ach_config_equal(const sx_config_t *a, const sx_config_t *b) {
     return 1;
 }
 
+static int onlinefix_config_equal(const sx_config_t *a, const sx_config_t *b) {
+    if (!a || !b || a->onlinefix_count != b->onlinefix_count) return 0;
+    if (a->onlinefix_count == 0) return 1;
+    return memcmp(a->onlinefix_games, b->onlinefix_games,
+                  sizeof(*a->onlinefix_games) * (size_t)a->onlinefix_count) == 0;
+}
+
 static void live_reload_if_requested(void) {
     int changed = 0;
     if (g_reload_token < 0 || notify_check(g_reload_token, &changed) != NOTIFY_STATUS_OK || !changed)
@@ -140,7 +147,8 @@ static void live_reload_if_requested(void) {
         (next->app_count == 0 || memcmp(active->app_ids, next->app_ids, sizeof(int) * next->app_count) == 0) &&
         (next->pkg_count == 0 || memcmp(active->package_ids, next->package_ids, sizeof(int) * next->pkg_count) == 0) &&
         ach_config_equal(active, next) &&
-        memcmp(active->depot_keys, next->depot_keys, sizeof(next->depot_keys[0]) * next->dk_count) == 0) {
+        onlinefix_config_equal(active, next) &&
+        sx_config_depot_keys_equal(active, next)) {
         sx_config_free(next); free(next); next = active;
     } else {
         collect_removed_apps(active, next);

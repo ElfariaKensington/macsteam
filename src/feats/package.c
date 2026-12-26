@@ -2,6 +2,7 @@
 #include "package.h"
 #include "../config/config.h"
 #include "../util/log.h"
+#include <stdlib.h>
 
 typedef int (*fn_UtlVecGrow)(void *vec, int grow_by);
 static fn_UtlVecGrow g_utlvec_grow = NULL;
@@ -33,12 +34,7 @@ void sx_pkg_set_helpers(uintptr_t pkg_parse) {
     }
 }
 
-static int utlvec_append_unique_int(CUtlVecInt_t *vec, int32_t val) {
-    for (int32_t i = 0; i < vec->count; i++) {
-        if (vec->base && vec->base[i] == val)
-            return 0;
-    }
-
+static int utlvec_append_int(CUtlVecInt_t *vec, int32_t val) {
     if (vec->count >= vec->cap) {
         if (!g_utlvec_grow) return 0;
         g_utlvec_grow(vec, (vec->count + 1) - vec->cap);
@@ -47,9 +43,27 @@ static int utlvec_append_unique_int(CUtlVecInt_t *vec, int32_t val) {
     }
     if (!vec->base)
         return 0;
-    vec->base[vec->count] = val;
-    vec->count++;
+    vec->base[vec->count++] = val;
     return 1;
+}
+
+static int cmp_u32(const void *a, const void *b) {
+    uint32_t ua = *(const uint32_t *)a;
+    uint32_t ub = *(const uint32_t *)b;
+    return (ua > ub) - (ua < ub);
+}
+
+// Steam's CPackageInfo::BParseFromBuffer sorts both m_vecApps and m_vecDepots
+// ascending (uint32_t), and CPackageInfo::BContainsAppOrDepot binary-searches them.
+static void utlvec_sort_unique_u32(CUtlVecInt_t *vec) {
+    if (!vec || !vec->base || vec->count <= 1) return;
+    qsort(vec->base, (size_t)vec->count, sizeof(int32_t), cmp_u32);
+    int32_t w = 1;
+    for (int32_t r = 1; r < vec->count; r++) {
+        if (vec->base[r] != vec->base[w - 1])
+            vec->base[w++] = vec->base[r];
+    }
+    vec->count = w;
 }
 
 void sx_pkg_inject(CPackageInfo_t *pkg) {
@@ -60,22 +74,31 @@ void sx_pkg_inject(CPackageInfo_t *pkg) {
     if (!sx_config_has_package(g_cfg, (int)pkgid))
         return;
 
-    int apps_added = 0, depots_added = 0;
+    int32_t apps_before = pkg->apps.count;
+    int32_t depots_before = pkg->depots.count;
 
     for (int i = 0; i < g_cfg->app_count; i++) {
         uint32_t appid = (uint32_t)g_cfg->app_ids[i];
         if (appid == 0) continue;
 
-        apps_added += utlvec_append_unique_int(&pkg->apps, (int32_t)appid);
+        utlvec_append_int(&pkg->apps, (int32_t)appid);
 
-        int depots[SX_CONFIG_MAX_DEPOTS];
-        int nd = sx_config_app_depots(g_cfg, (int)appid, depots,
-                                      SX_CONFIG_MAX_DEPOTS);
-        for (int d = 0; d < nd; d++)
-            depots_added += utlvec_append_unique_int(&pkg->depots, depots[d]);
+        const sx_depot_group_t *group = sx_config_depot_group(g_cfg, (int)appid);
+        if (group) {
+            for (int d = 0; d < group->depot_count; d++) {
+                if (group->depots[d].depot_id > 0)
+                    utlvec_append_int(&pkg->depots, (int32_t)group->depots[d].depot_id);
+            }
+        }
     }
 
-    if (apps_added || depots_added) {
+    utlvec_sort_unique_u32(&pkg->apps);
+    utlvec_sort_unique_u32(&pkg->depots);
+
+    int32_t apps_added = pkg->apps.count - apps_before;
+    int32_t depots_added = pkg->depots.count - depots_before;
+
+    if (apps_added > 0 || depots_added > 0) {
         SX_LOG("PkgParse: package %u INJECTED %d app(s) + %d depot(s) "
                "(record now has %d apps, %d depots)",
                pkgid, apps_added, depots_added, pkg->apps.count, pkg->depots.count);

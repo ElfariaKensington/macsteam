@@ -93,34 +93,122 @@ enum ZipImporter {
         return try buildPlan(fromLuaText: luaText, source: lua)
     }
 
-    // Scan a directory for game plans. Handles both flat (lua + manifests at root)
-    // and multi-gen (subdirectories each containing a lua + manifests).
+    // Scan a directory for game plans. Handles single-game zips, flat bulk collections
+    // (multiple .lua files in one folder), nested wrapper folders, multi-gen subdirectories,
+    // and collections containing nested .zip archives.
     private static func plansFromDirectory(_ dir: URL, source: URL) throws -> [ImportPlan] {
-        let fm = FileManager.default
-        let contents = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey])
-
-        // Flat: lua at root level
-        if let luaURL = contents.first(where: { $0.pathExtension.lowercased() == "lua" }) {
-            let luaText: String
-            do { luaText = try String(contentsOf: luaURL, encoding: .utf8) }
-            catch { throw ImportError.luaReadFailed(luaURL.lastPathComponent, error) }
-            let manifests = manifestFiles(in: dir)
-            return [makePlan(source: source, extractDir: dir, luaText: luaText, manifests: manifests)]
-        }
-
-        // Multi-gen: subdirectories each containing a lua
         var plans: [ImportPlan] = []
-        let subdirs = contents.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-        for subdir in subdirs {
-            let subContents = try fm.contentsOfDirectory(at: subdir, includingPropertiesForKeys: nil)
-            guard let luaURL = subContents.first(where: { $0.pathExtension.lowercased() == "lua" }) else { continue }
+        try collectPlans(in: dir, rootExtractDir: dir, source: source, depth: 0, into: &plans)
+        return plans
+    }
+
+    private static func collectPlans(in dir: URL, rootExtractDir: URL, source: URL,
+                                     depth: Int, into plans: inout [ImportPlan]) throws {
+        guard depth <= 6 else { return }
+        let fm = FileManager.default
+        let rawContents = try fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        )
+        let contents = rawContents
+            .filter {
+                let name = $0.lastPathComponent
+                return !name.hasPrefix(".") && name != "__MACOSX"
+            }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+
+        let luaFiles = contents.filter {
+            $0.pathExtension.lowercased() == "lua" &&
+            (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }
+
+        if luaFiles.count == 1 {
+            let luaURL = luaFiles[0]
             let luaText: String
             do { luaText = try String(contentsOf: luaURL, encoding: .utf8) }
-            catch { continue }
-            let manifests = manifestFiles(in: subdir)
-            plans.append(makePlan(source: source, extractDir: dir, luaText: luaText, manifests: manifests))
+            catch {
+                if depth == 0 { throw ImportError.luaReadFailed(luaURL.lastPathComponent, error) }
+                return
+            }
+            if LuaManifestParser.containsAddApp(luaText) {
+                let manifests = manifestFiles(in: dir)
+                plans.append(makePlan(source: source, extractDir: rootExtractDir,
+                                      luaText: luaText, manifests: manifests))
+                return
+            }
+        } else if luaFiles.count > 1 {
+            let allManifests = manifestFiles(in: dir)
+            let manifestsByFile = Dictionary(
+                allManifests.map { ($0.lastPathComponent.lowercased(), $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            var manifestsByDepot: [Int: [URL]] = [:]
+            for m in allManifests {
+                if let depotID = depotIDFromManifestName(m.lastPathComponent) {
+                    manifestsByDepot[depotID, default: []].append(m)
+                }
+            }
+            for luaURL in luaFiles {
+                guard let luaText = try? String(contentsOf: luaURL, encoding: .utf8),
+                      LuaManifestParser.containsAddApp(luaText) else { continue }
+                let script = LuaManifestParser.parse(luaText)
+                let matched = matchManifests(for: script, byFile: manifestsByFile, byDepot: manifestsByDepot)
+                plans.append(makePlan(source: source, extractDir: rootExtractDir,
+                                      luaText: luaText, manifests: matched))
+            }
         }
-        return plans
+
+        // Also unpack any nested .zip archives inside a collection archive/folder.
+        let nestedZips = contents.filter {
+            $0.pathExtension.lowercased() == "zip" &&
+            (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }
+        for nestedZip in nestedZips {
+            let nestedDir = rootExtractDir.appendingPathComponent(
+                "nested-\(UUID().uuidString)", isDirectory: true)
+            try? Paths.ensureDir(nestedDir)
+            if (try? unzip(nestedZip, into: nestedDir)) != nil {
+                try? collectPlans(in: nestedDir, rootExtractDir: rootExtractDir,
+                                  source: nestedZip, depth: depth + 1, into: &plans)
+            }
+        }
+
+        let subdirs = contents.filter {
+            (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        }
+        for subdir in subdirs {
+            try collectPlans(in: subdir, rootExtractDir: rootExtractDir,
+                             source: source, depth: depth + 1, into: &plans)
+        }
+    }
+
+    private static func depotIDFromManifestName(_ fileName: String) -> Int? {
+        guard let us = fileName.firstIndex(of: "_") else { return nil }
+        return Int(fileName[fileName.startIndex..<us])
+    }
+
+    private static func matchManifests(for script: LuaScript,
+                                       byFile: [String: URL],
+                                       byDepot: [Int: [URL]]) -> [URL] {
+        var matched: [URL] = []
+        var seen = Set<String>()
+        for ref in script.manifests {
+            let key = ref.fileName.lowercased()
+            if let url = byFile[key], seen.insert(url.path).inserted {
+                matched.append(url)
+            }
+        }
+        // Fallback for scripts without setManifestid lines: match by depot ID from addappid.
+        if matched.isEmpty {
+            let depots = Set(script.depotKeys.map(\.depotID)).union(script.entries.map(\.id))
+            for depot in depots.sorted() {
+                for url in byDepot[depot] ?? [] where seen.insert(url.path).inserted {
+                    matched.append(url)
+                }
+            }
+        }
+        return matched
     }
 
     private static func manifestFiles(in directory: URL) -> [URL] {
@@ -248,18 +336,25 @@ enum ZipImporter {
         }
     }
 
-    // Hubcap lua files put the game name on line 2 as a comment "-- <Name>".
+    // Hubcap and LuaTools lua files put the game name in the top comment block.
     private static func titleFromLua(_ text: String) -> String? {
-        for line in text.split(separator: "\n").prefix(6) {
+        for line in text.split(separator: "\n").prefix(8) {
             let t = line.trimmingCharacters(in: .whitespaces)
             guard t.hasPrefix("--") else { continue }
             let body = t.dropFirst(2).trimmingCharacters(in: .whitespaces)
             if body.isEmpty { continue }
-            // Skip the header/meta lines Hubcap emits before the title.
+            // Skip header/meta lines Hubcap and LuaTools emit before the title.
             if body.contains("Lua and Manifest") || body.hasPrefix("Created:") ||
                body.hasPrefix("Website:") || body.hasPrefix("Total ") ||
-               body.hasPrefix("Shared ") || body.uppercased() == body && body.contains("APP") {
+               body.hasPrefix("Shared ") || body.hasPrefix("Build") ||
+               body.hasPrefix("Generated ") || body.hasPrefix("# Depots") ||
+               (body.uppercased() == body && body.contains("APP")) {
                 continue
+            }
+            // Strip LuaTools "<appid> - <Title>" prefix if present.
+            if let range = body.range(of: #"^\d+\s*-\s*"#, options: .regularExpression) {
+                let stripped = String(body[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                if !stripped.isEmpty { return stripped }
             }
             return body
         }

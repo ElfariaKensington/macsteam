@@ -5,9 +5,19 @@
 #include <stddef.h>
 #include <stdatomic.h>
 
-#define SX_CONFIG_MAX_DK       256
-#define SX_CONFIG_MAX_DEPOTS   64
 #define SX_CONFIG_ACH_ID       96
+
+typedef struct {
+    int  depot_id;
+    char key[65];
+} sx_depot_entry_t;
+
+typedef struct {
+    int               app_id;
+    sx_depot_entry_t *depots;
+    int               depot_count;
+    int               depot_cap;
+} sx_depot_group_t;
 
 typedef struct {
     int app_id;
@@ -34,15 +44,9 @@ typedef struct sx_config {
     sx_ach_app_t *ach_apps;
     int           ach_app_count;
 
-    struct {
-        int app_id;
-        struct {
-            int  depot_id;
-            char key[65];
-        } depots[SX_CONFIG_MAX_DEPOTS];
-        int depot_count;
-    } depot_keys[SX_CONFIG_MAX_DK];
-    int dk_count;
+    sx_depot_group_t *depot_keys;
+    int               dk_count;
+    int               dk_cap;
 
     int hide_whats_new;
     sx_onlinefix_game_t *onlinefix_games;
@@ -60,7 +64,9 @@ int sx_config_wants_achievements(sx_config_t *cfg, int app_id);
 const sx_ach_app_t *sx_config_achievement_app(sx_config_t *cfg, int app_id);
 int sx_config_achievement_all(sx_config_t *cfg, int app_id);
 int sx_config_achievement_selected(sx_config_t *cfg, int app_id, const char *ach_id);
+const sx_depot_group_t *sx_config_depot_group(const sx_config_t *cfg, int app_id);
 int sx_config_app_depots(sx_config_t *cfg, int app_id, int *out, int max);
 int sx_config_get_depot_key_any(sx_config_t *cfg, int depot_id, char *key_out, size_t key_out_sz);
+int sx_config_depot_keys_equal(const sx_config_t *a, const sx_config_t *b);
 
 #endif // MACSTEAM_CONFIG_CONFIG_H

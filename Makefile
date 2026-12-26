@@ -164,7 +164,21 @@ $(ANCHOR_PROBE_BIN): $(ANCHOR_PROBE_SRC) src/resolver/anchor.c src/core/macho.c 
 	$(CC) -std=c17 -Wall -Wextra -Isrc -o $@ $(ANCHOR_PROBE_SRC) src/util/log.c src/util/file.c
 	@echo "==> Built probe: $@"
 
-.PHONY: test-license test-steamui test-live-refresh
+.PHONY: test-package test-ticket test-license test-steamui test-live-refresh
+test-package: $(OUT_DIR)/tests/bulk_package_probe
+	@$(OUT_DIR)/tests/bulk_package_probe
+
+$(OUT_DIR)/tests/bulk_package_probe: tests/bulk_package_probe.c src/config/config.c src/config/config.h src/feats/package.c src/feats/package.h src/feats/depot.c src/feats/depot.h src/util/hex.c src/util/log.c src/util/file.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -o $@ tests/bulk_package_probe.c src/config/config.c src/feats/depot.c src/util/hex.c src/util/log.c src/util/file.c
+
+test-ticket: $(OUT_DIR)/tests/ticket_refresh
+	@$(OUT_DIR)/tests/ticket_refresh
+
+$(OUT_DIR)/tests/ticket_refresh: tests/ticket_refresh.c src/hooks/hook_ticket.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -o $@ tests/ticket_refresh.c
+
 test-steamui:
 	@node scripts/tests/steamui_web_patches.cjs
 
@@ -182,15 +196,12 @@ $(OUT_DIR)/tests/license_probe: tests/license_probe.c src/feats/license.c src/fe
 	@mkdir -p $(dir $@)
 	$(CC) -std=c17 -Wall -Wextra -Isrc -o $@ tests/license_probe.c src/feats/license.c
 
-test: test-onlinefix test-manifest test-license test-achievements test-schema-owners test-steamui test-live-refresh
+test: test-package test-ticket test-onlinefix test-manifest test-license test-achievements test-schema-owners test-steamui test-live-refresh
 	@if [ ! -d macsteam-app/Tests ]; then echo "==> No existing app tests, skipping app test suite."; exit 0; fi; \
-	 $(MAKE) $(PROBE_BIN) $(STATS_PROBE_BIN) $(AOB_PROBE_BIN) $(ANCHOR_PROBE_BIN); \
-	 echo "==> Running C stats-resolver probe..."; \
-	 $(STATS_PROBE_BIN); \
-	 echo "==> Running C aob-scanner probe..."; \
-	 $(AOB_PROBE_BIN); \
-	 echo "==> Running C anchor-resolver probe..."; \
-	 MACSTEAM_SCRATCH="$(OUT_DIR)/tests" $(ANCHOR_PROBE_BIN); \
+	 if [ -f "$(PROBE_SRC)" ]; then $(MAKE) $(PROBE_BIN); fi; \
+	 if [ -f "$(STATS_PROBE_SRC)" ]; then $(MAKE) $(STATS_PROBE_BIN) && echo "==> Running C stats-resolver probe..." && $(STATS_PROBE_BIN); fi; \
+	 if [ -f "$(AOB_PROBE_SRC)" ]; then $(MAKE) $(AOB_PROBE_BIN) && echo "==> Running C aob-scanner probe..." && $(AOB_PROBE_BIN); fi; \
+	 if [ -f "$(ANCHOR_PROBE_SRC)" ]; then $(MAKE) $(ANCHOR_PROBE_BIN) && echo "==> Running C anchor-resolver probe..." && MACSTEAM_SCRATCH="$(OUT_DIR)/tests" $(ANCHOR_PROBE_BIN); fi; \
 	 echo "==> Running macsteam-app tests..."; \
 	 cd macsteam-app && \
 	   MACSTEAM_PROBE="$(CURDIR)/$(PROBE_BIN)" \
