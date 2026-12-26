@@ -12,12 +12,12 @@ ICON_SRC="AppIcon.icns"
 # Build the native tools from the same source as the Swift package.
 export CLOUDREDIRECT_SOURCE="${CLOUDREDIRECT_SOURCE:-$PWD/../vendor/CloudRedirect}"
 if [[ ! -f "$CLOUDREDIRECT_SOURCE/ui-macos/Package.swift" ]]; then
-    echo "Missing CloudRedirect. Run git submodule update --init --recursive from the repository root." >&2
+    echo "Missing the bundled CloudRedirect sources. Check CLOUDREDIRECT_SOURCE." >&2
     exit 1
 fi
 if [[ -z "${CLOUDREDIRECT_BUILD:-}" ]]; then
-    if [[ ! -f "$CLOUDREDIRECT_SOURCE/vendor/dobby/CMakeLists.txt" ]]; then
-        echo "Missing Dobby. Initialize the CloudRedirect submodules recursively." >&2
+    if [[ ! -f "$CLOUDREDIRECT_SOURCE/../dobby/CMakeLists.txt" ]]; then
+        echo "Run make at the macSteam repository root to prepare the pinned Dobby sources." >&2
         exit 1
     fi
     export CLOUDREDIRECT_BUILD="$PWD/../out/cloudredirect"

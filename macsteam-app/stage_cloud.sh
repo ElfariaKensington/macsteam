@@ -13,6 +13,8 @@ for name in cloud_redirect.dylib cloud_redirect_cli cloud_redirect_credentials c
     fi
     lipo -verify_arch arm64 "$build_dir/$name"
 done
+plutil -lint "$build_dir/CloudClients.plist"
+install -m 644 "$build_dir/CloudClients.plist" "$resources/CloudClients.plist"
 mkdir -p "$resources/runtime" "$resources/licenses/CloudRedirect"
 for name in cloud_redirect.dylib cloud_redirect_cli cloud_redirect_credentials cloud760_tool; do
     install -m 755 "$build_dir/$name" "$resources/runtime/$name"

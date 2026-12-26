@@ -35,23 +35,23 @@ Two workers handle speculative reads, leaving slots available for game launches.
 | Sources/MacsteamApp/MainViewController.swift | Lazy controller and shared detail host |
 | Sources/MacsteamApp/CloudSaves/CloudNavigation.swift | Peer sections and the attached transfer and file sheets |
 | Sources/MacsteamApp/CloudSaves | Settings, library, backups, transfers and provider controls |
-| CloudRedirect/ui-macos/Package.swift | CloudRedirectKit and CloudRedirectSupport libraries |
-| CloudRedirect/ui-macos/swift-app/Sources/CloudRedirectSwift/Services | Shared persistence, asynchronous operations, provider and backup services |
+| vendor/CloudRedirect/ui-macos/Package.swift | CloudRedirectKit and CloudRedirectSupport libraries |
+| vendor/CloudRedirect/ui-macos/Services | Shared persistence, asynchronous operations, provider and backup services |
 | stage_cloud.sh | Signed runtime payload and third-party notices |
 | Tests/MacsteamAppTests/CloudSavesTests.swift | Isolated AppKit interaction tests and optional preview capture |
-| CloudRedirect/src/platform/macos/launch_preparation.cpp | Fresh startup evaluation records and actual game launch events |
-| CloudRedirect/src/common/app_state.cpp and rpc_handlers.cpp | Bounded reads, pending writes, change numbers, cache and manifest responses |
-| CloudRedirect/src/common/appinfo_cache.cpp | Local game metadata and file mapping rules |
-| CloudRedirect/src/platform/macos/stats_account_sync.cpp | Per-account state and retry handling |
-| CloudRedirect/tests/macos_startup_tests.cpp and macos_startup_benchmark.cpp | Startup correctness checks and synthetic timing |
+| vendor/CloudRedirect/src/platform/macos/launch_preparation.cpp | Fresh startup evaluation records and actual game launch events |
+| vendor/CloudRedirect/src/common/app_state.cpp and rpc_handlers.cpp | Bounded reads, pending writes, change numbers, cache and manifest responses |
+| vendor/CloudRedirect/src/common/appinfo_cache.cpp | Local game metadata and file mapping rules |
+| vendor/CloudRedirect/src/platform/macos/stats_account_sync.cpp | Per-account state and retry handling |
+| vendor/CloudRedirect/tests/macos_startup_tests.cpp and macos_startup_benchmark.cpp | Startup correctness checks and synthetic timing |
 
 ## Local build
 
-macSteam pins CloudRedirect under vendor/CloudRedirect. Use an Apple silicon Mac with Xcode and CMake. The macSteam UI keeps its macOS 13 minimum. The cloud runtime requires macOS 15 or later. Run these commands from the repository root.
+The CloudRedirect runtime, Swift services and tests are part of macSteam under vendor/CloudRedirect. The game library and cloud runtime share the same pinned Dobby sources. Use an Apple silicon Mac with Xcode and CMake. The macSteam UI keeps its macOS 13 minimum. The cloud runtime requires macOS 15 or later. Run these commands from the repository root.
 
 ~~~sh
-git submodule update --init --recursive
 make
+swift test -c release --package-path vendor/CloudRedirect/ui-macos
 cd macsteam-app
 swift test -c release --filter 'CloudSavesTests|testPicker|testStorePicker|testGalleryPlacement'
 clang++ -std=c++20 -I.build/checkouts/LiquidGlassCPP/src GlassChrome/Tests/glass_navigation.cpp -o .build/glass-navigation
@@ -60,7 +60,9 @@ bash make_app.sh
 codesign --verify --deep --strict "macSteam Config.app"
 ~~~
 
-The packaging script builds the pinned native tools in out/cloudredirect and preserves the LuaTools client registration. For local development, set CLOUDREDIRECT_SOURCE to the absolute path of a separate CloudRedirect checkout before testing and packaging. Set CLOUDREDIRECT_BUILD only to reuse already compiled binaries from that same source.
+The packaging script builds the native tools in out/cloudredirect and preserves the LuaTools client registration. It verifies two pinned upstream source files to package the same Google Drive and OneDrive desktop registrations for Config and the runtime. To supply an offline copy of these files, set CLOUDREDIRECT_UPSTREAM_SOURCE as described in [the attribution notes](../vendor/CloudRedirect/UPSTREAM.md). No network requests for these files occur when launching the app.
+
+CLOUDREDIRECT_SOURCE can point to a copy of the bundled sources with the same sibling dobby directory. Set CLOUDREDIRECT_BUILD only to reuse binaries and CloudClients.plist generated together from that source.
 
 The packaged app carries its own runtime files in Contents/Resources/runtime. It does not require a separate CloudRedirect app or either source checkout at run time. The test preview is optional. Set MACSTEAM_PREVIEW_OUTPUT to a dedicated output directory on macOS 26 or later to capture only the synthetic fixture window. Set MACSTEAM_PREVIEW_ICON and MACSTEAM_PREVIEW_VERSION to use the matching macSteam icon and version in previews.
 
