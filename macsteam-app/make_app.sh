@@ -9,11 +9,29 @@ BIN_NAME="MacsteamApp"
 BUNDLE_ID="com.macsteam.app"
 ICON_SRC="AppIcon.icns"
 
+# Build the native tools from the same source as the Swift package.
+export CLOUDREDIRECT_SOURCE="${CLOUDREDIRECT_SOURCE:-$PWD/../vendor/CloudRedirect}"
+if [[ ! -f "$CLOUDREDIRECT_SOURCE/ui-macos/Package.swift" ]]; then
+    echo "Missing CloudRedirect. Run git submodule update --init --recursive from the repository root." >&2
+    exit 1
+fi
+if [[ -z "${CLOUDREDIRECT_BUILD:-}" ]]; then
+    if [[ ! -f "$CLOUDREDIRECT_SOURCE/vendor/dobby/CMakeLists.txt" ]]; then
+        echo "Missing Dobby. Initialize the CloudRedirect submodules recursively." >&2
+        exit 1
+    fi
+    export CLOUDREDIRECT_BUILD="$PWD/../out/cloudredirect"
+    cmake -S "$CLOUDREDIRECT_SOURCE" -B "$CLOUDREDIRECT_BUILD" \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+    cmake --build "$CLOUDREDIRECT_BUILD" --parallel "${CLOUD_JOBS:-4}" \
+        --target cloud_redirect_cli cloud_redirect_credentials cloud760_tool
+fi
+
 if [ ! -f "$ICON_SRC" ]; then
     swift make_icon.swift
 fi
 
-swift build -c release -Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "$(xcrun --sdk macosx --show-sdk-version)"
+swift build -c release -j "${SWIFT_JOBS:-4}" -Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "$(xcrun --sdk macosx --show-sdk-version)"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
@@ -22,7 +40,19 @@ mkdir -p "$APP/Contents/Frameworks"
 
 cp ".build/release/$BIN_NAME" "$APP/Contents/MacOS/$BIN_NAME"
 cp ".build/release/AchievementUploader" "$APP/Contents/MacOS/AchievementUploader"
+# Keep the distributed executables independent of the local build directory.
+for executable in "$APP/Contents/MacOS/$BIN_NAME" "$APP/Contents/MacOS/AchievementUploader"; do
+    xcrun strip -S -x "$executable"
+    while IFS= read -r path; do
+        case "$path" in
+            /Applications/Xcode*|/var/run/com.apple.security.cryptexd/*)
+                install_name_tool -delete_rpath "$path" "$executable"
+                ;;
+        esac
+    done < <(otool -l "$executable" | awk '/cmd LC_RPATH/ {getline; getline; sub(/^ *path /,""); sub(/ \(offset.*$/,""); print}')
+done
 install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/$BIN_NAME"
+codesign --force --sign - "$APP/Contents/MacOS/AchievementUploader"
 cp "$ICON_SRC" "$APP/Contents/Resources/AppIcon.icns"
 cp -R ".build/release/MacsteamApp_MacsteamApp.bundle" "$APP/Contents/Resources/"
 cp -R ".build/release/LiquidGlassCPP_LiquidGlassMetal.bundle" "$APP/Contents/Resources/"
@@ -63,8 +93,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key>      <string>$BIN_NAME</string>
     <key>CFBundleIconFile</key>        <string>AppIcon</string>
     <key>CFBundlePackageType</key>     <string>APPL</string>
-    <key>CFBundleShortVersionString</key> <string>0.8.3.11</string>
-    <key>CFBundleVersion</key>         <string>23</string>
+    <key>CFBundleShortVersionString</key> <string>0.8.3.12</string>
+    <key>CFBundleVersion</key>         <string>24</string>
     <key>LSMinimumSystemVersion</key>  <string>13.0</string>
     <key>LSApplicationCategoryType</key> <string>public.app-category.utilities</string>
     <key>NSRemovableVolumesUsageDescription</key> <string>macSteam installs and removes game fixes in game folders on external drives.</string>
@@ -110,10 +140,12 @@ fi
 echo "APPL????" > "$APP/Contents/PkgInfo"
 
 python3 bundle_luatools.py "$APP/Contents/Resources"
+bash stage_cloud.sh "$APP/Contents/Resources"
 
 touch "$APP"
 
 codesign -fs - "$APP"
+codesign --verify --deep --strict "$APP"
 
 echo "Built $APP"
 codesign -dv "$APP" 2>&1 | head -3 || true

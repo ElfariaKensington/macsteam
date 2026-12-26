@@ -9,7 +9,10 @@ var targets: [Target] = [
     ),
     .executableTarget(
         name: "MacsteamApp",
-        dependencies: ["Sparkle", "GlassChrome"],
+        dependencies: [
+            "Sparkle", "GlassChrome",
+            .product(name: "CloudRedirectKit", package: "ui-macos")
+        ],
         path: "Sources/MacsteamApp",
         resources: [
             .copy("Resources/hubcap-store.js"),
@@ -22,7 +25,7 @@ var targets: [Target] = [
 if FileManager.default.fileExists(atPath: "Tests/MacsteamAppTests") {
     targets.append(.testTarget(
         name: "MacsteamAppTests",
-        dependencies: ["MacsteamApp"],
+        dependencies: ["MacsteamApp", .product(name: "CloudRedirectKit", package: "ui-macos")],
         path: "Tests/MacsteamAppTests"
     ))
 }
@@ -34,6 +37,8 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "GlassChrome"),
+        .package(path: (ProcessInfo.processInfo.environment["CLOUDREDIRECT_SOURCE"]
+                        ?? "../vendor/CloudRedirect") + "/ui-macos"),
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.9.6"),
     ],
     targets: targets

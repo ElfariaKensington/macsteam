@@ -5,15 +5,18 @@
 namespace macsteam {
 using namespace lg;
 struct Navigation {
-    enum Page { Apps=1, Steam=4, Settings=5 };
+    // Row numbers include section labels and match CloudSection in Swift.
+    enum Page { Apps=1, Cloud=2, Games, Backups, Sync, Pins, Transfers, Steam=10, Settings=11 };
+    static constexpr int rowAction=100, toggleCloud=90;
     SidebarConfig config;
     SidebarLayout layout;
-    std::vector<SidebarItem> items{6};
-    int selected=Apps, held=-1, preview=-1;
+    std::vector<SidebarItem> items{Settings+1};
+    int selected=Apps, held=-1, preview=-1, action=-1;
     float y=-1, offset=0, lift=0, origin=0;
     Spring1D glide, bubble;
-    bool dragging=false;
+    bool dragging=false, disclosureHeld=false, disclosureInside=false, expanded=false;
 
+    static bool child(int i) {return i>=Games && i<=Transfers;}
     Navigation() {
         auto row=[&](int index, std::string title, std::string symbol, float height) {
             auto &item=items[index];
@@ -22,45 +25,87 @@ struct Navigation {
             item.style.height=height;
             if (!symbol.empty()) {
                 item.sfIcon="sf:"+symbol;
-                item.style.fontSize=14;
-                item.style.iconSize=16;
-                item.style.iconGap=8;
-                item.style.fontWeight=FontWeight::Medium;
+                item.indentLevel=child(index)?1:0;
+                item.style.indentWidth=17;
+                item.style.fontSize=child(index)?13:14;
+                item.style.iconSize=child(index)?14:16;
+                item.style.iconGap=child(index)?7:8;
+                item.style.fontWeight=child(index)?FontWeight::Regular:FontWeight::Medium;
                 item.style.selectedFontWeight=FontWeight::Semibold;
-                item.style.selectedLabelColor=Vec4::hex(0x007aff);
-                item.style.selectedIconColor=item.style.selectedLabelColor;
             }
         };
         row(0,"Library","",20);
         row(Apps,"Apps","square.grid.2x2",34);
-        row(2,"","",20);
-        row(3,"macSteam","",20);
+        row(Cloud,"Cloud Saves","icloud.circle",34);
+        row(Games,"Game Saves","gamecontroller.circle",30);
+        row(Backups,"Backups","clock.arrow.circlepath",30);
+        row(Sync,"Sync Settings","slider.horizontal.3",30);
+        row(Pins,"Manifest Pins","pin",30);
+        row(Transfers,"Transfers","arrow.left.arrow.right",30);
+        row(8,"","",20);
+        row(9,"macSteam","",20);
         row(Steam,"Steam","wrench.and.screwdriver",34);
         row(Settings,"Settings","gearshape",34);
         config.selection.mode=SidebarSelectionConfig::Mode::LiquidGlassBubble;
         config.selection.cornerRadius=-1;
         config.selection.tintFollowsBubble=true;
         config.selection.pressColor=Vec4{};
+        config.selection.hoverColor=Vec4{};
+        config.selection.bubbleGlass.enableHoverHdrShine=false;
+        config.surfaceGlass.enableHoverHdrShine=false;
     }
-    void arrange(lg::Rect surface) {
+    void arrange(lg::Rect surface,int page,float reveal,bool open) {
         SidebarMetrics metrics;
         metrics.floating=true;
         metrics.top=48;
         metrics.bottom=72;
         metrics.inset=8;
+        expanded=open;
+        // The smallest supported window still fits every destination above
+        // the footer. Reveal each item at its own baseline, without scaling text.
+        const float available=surface.h-metrics.top-metrics.bottom-4*34-2*20-items.size()*metrics.spacing;
+        const float gap=clampf(available-5*30,6,20);
+        const float childHeight=clampf(std::floor((available-gap)/5),24,30);
+        items[8].style.height=20+(gap-20)*reveal;
+        for(int i=Games;i<=Transfers;i++){
+            const float h=clampf((5*reveal-(i-Games))*childHeight,0,childHeight);
+            items[i].hidden=h<1;
+            items[i].style.height=h;
+            items[i].selectable=open && h>=childHeight-.5f;
+        }
         layout=layoutSidebar(surface,items,config,metrics);
+        selected=child(page) && !items[page].selectable?Cloud:page;
+        if(held>=0 && !sidebarSelectable(items[held]))cancel();
         if(y<0)glide.snap(y=layout.rows[selected].y);
     }
-    void cancel() { held=preview=-1; dragging=false; }
+    lg::Rect disclosure() const {
+        const auto &row=layout.rows[Cloud];
+        return {row.right()-30,row.y,30,row.h};
+    }
+    void cancel() { held=preview=-1; dragging=disclosureHeld=disclosureInside=false; }
     bool input(const InputEvent& e) {
         using E=InputEvent;
+        action=-1;
         if(e.type==E::Cancel || e.type==E::FocusLost ||
            (e.type==E::KeyDown && e.keyCode==KeyCode::Escape)) {
-            bool captured=held>=0;
+            bool captured=held>=0 || disclosureHeld;
             cancel();
             return captured;
         }
         int hit=layout.hitTest({e.x,e.y},items);
+        const bool onArrow=hit==Cloud && disclosure().contains({e.x,e.y});
+        if(e.type==E::MouseDown && onArrow){
+            disclosureHeld=disclosureInside=true;
+            return true;
+        }
+        if(disclosureHeld){
+            disclosureInside=onArrow;
+            if(e.type==E::MouseUp){
+                if(onArrow)action=toggleCloud;
+                cancel();
+            }
+            return true;
+        }
         if(e.type==E::MouseDown && hit>=0) {
             held=preview=hit;
             offset=e.y-layout.rows[hit].y;
@@ -75,9 +120,13 @@ struct Navigation {
             glide.snap(y=std::clamp(e.y-offset,layout.rows[Apps].y,layout.rows[Settings].y));
         }
         if(e.type==E::MouseUp) {
+            // A disclosure animation can move a different row beneath a
+            // stationary pointer. Only a captured drag can change its target.
+            bool intentional=dragging || held==hit;
             cancel();
-            if(hit>=0 && hit!=selected) {
+            if(intentional && hit>=0 && !onArrow && (hit!=selected || hit==Cloud || child(hit))) {
                 selected=hit;
+                action=rowAction+hit;
                 activateSidebarItem(items[hit]);
             }
         }
@@ -88,7 +137,6 @@ struct Navigation {
             glide.target=layout.rows[held>=0?held:selected].y;
             if(reduce)glide.snap(glide.target);
             else glide.step(dt);
-            // Stop at subpixel precision, before float rounding stalls the spring.
             if(std::abs(glide.value-glide.target)<.01f && std::abs(glide.velocity)<.15f)
                 glide.snap(glide.target);
             y=glide.value;
@@ -100,14 +148,14 @@ struct Navigation {
         lift=clampf(bubble.value,0,1);
     }
     void draw(ElementContext &ctx,DrawList &out,int count,Vec4 accent) {
-        for(int index:{Apps,Steam,Settings}){
-            items[index].style.selectedLabelColor=accent;
-            items[index].style.selectedIconColor=accent;
+        for(auto &item:items){
+            item.style.selectedLabelColor=accent;
+            item.style.selectedIconColor=accent;
         }
         auto tc=themeFor(ctx);
         items[Apps].badge=std::to_string(count);
         items[Apps].style.badgeBgColor=Vec4{};
-        items[0].style.labelColor=items[3].style.labelColor=tc.textSecondary;
+        items[0].style.labelColor=items[9].style.labelColor=tc.textSecondary;
         SidebarState state;
         state.selected=preview<0?selected:preview;
         state.pressed=preview;
@@ -115,7 +163,15 @@ struct Navigation {
         auto frame=layout.rows[state.selected];
         frame.y=y;
         state.selectionFrame=frame;
-        drawSidebarContent(ctx,out,tc,layout,items,config,state);
+        // Only the row renderer uses this context. An idle pointer must
+        // never change a row or the selected lens. Keep press and drag input.
+        auto rows=ctx;
+        if(held<0)rows.mouse={-10000,-10000};
+        drawSidebarContent(rows,out,tc,layout,items,config,state);
+        auto arrow=disclosure().center();
+        auto color=disclosureInside?tc.textPrimary:state.selected==Cloud?accent:tc.textSecondary;
+        putTextCmd(ctx,out,expanded?"sf:chevron.down":"sf:chevron.right",arrow.x,arrow.y,
+                   disclosureInside?10:11,FontWeight::Semibold,color,1,2);
     }
 };
 }

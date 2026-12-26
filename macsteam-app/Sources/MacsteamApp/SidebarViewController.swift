@@ -43,7 +43,7 @@ final class GlassChromeView: NSView {
     var isSidebarAnimating: Bool { sidebarAnimating }
     var sidebarWidth: CGFloat { panelProgress * requestedWidth }
     private lazy var icon = NSApp.applicationIconImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
-    private let version = UpdaterManager.shared.currentVersion
+    private let version: String
     var appCount = 0 { didSet { refresh() } }
     var showingArtwork = false { didSet { refresh() } }
     var onSelect: (MainViewController.Item) -> Void = { _ in }
@@ -56,6 +56,10 @@ final class GlassChromeView: NSView {
     let importAnchor = NSView()
     private weak var field: NSSearchField?
     private var page = 1
+    private(set) var cloudExpanded = false
+    private var cloudReveal: CGFloat = 0
+    private var cloudFrom: CGFloat = 0
+    private var cloudStart: CFTimeInterval = 0
     private var store = false
     private var reveal: CGFloat = 0
     private var revealStart: CGFloat = 0
@@ -63,7 +67,11 @@ final class GlassChromeView: NSView {
     private var provider = 1
     private weak var header: GalleryHeader?
 
-    override init(frame: NSRect) {
+    override convenience init(frame: NSRect) {
+        self.init(frame: frame, version: UpdaterManager.shared.currentVersion)
+    }
+    init(frame: NSRect, version: String) {
+        self.version = version
         super.init(frame: frame)
         metal.isOpaque = false
         metal.framebufferOnly = false
@@ -71,6 +79,9 @@ final class GlassChromeView: NSView {
         layer = metal
         focusRingType = .none
 
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Navigation")
         importAnchor.setAccessibilityElement(false)
         addSubview(importAnchor)
         let center = NotificationCenter.default
@@ -171,14 +182,115 @@ final class GlassChromeView: NSView {
         lastInk = -1
         refresh()
     }
-    func select(_ item: MainViewController.Item) {
-        switch item {
-        case .steam: page = 4
-        case .config(.settings): page = 5
-        case .config(.apps): page = 1
+    // Preserve the selected child when the disclosure is closed. The parent
+    // temporarily carries its highlight until the group is opened again.
+    var visibleDestinations: [(row: Int, item: MainViewController.Item)] {
+        var items: [(Int, MainViewController.Item)] = [(1, .config(.apps))]
+        for section in CloudSection.allCases where cloudExpanded || section == .storage {
+            items.append((section.rawValue, .cloud(section)))
+        }
+        items += [(10, .steam), (11, .config(.settings))]
+        return items
+    }
+    var visiblePage: Int {
+        !cloudExpanded && CloudSection(rawValue: page) != nil ? CloudSection.storage.rawValue : page
+    }
+    func setCloudExpanded(_ open: Bool) {
+        guard open != cloudExpanded else { return }
+        cloudFrom = cloudReveal
+        cloudStart = CACurrentMediaTime()
+        cloudExpanded = open
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+        refresh()
+    }
+
+    func showCloudSection(_ section: CloudSection) {
+        guard page != section.rawValue else { return }
+        page = section.rawValue
+        NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+        refresh()
+    }
+
+    func select(_ item: MainViewController.Item, reveal: Bool = true) {
+        if case .cloud(let section) = item {
+            if reveal || section != .storage { setCloudExpanded(true) }
+            page = section.rawValue
+        } else {
+            guard let match = visibleDestinations.first(where: { $0.item == item }) else { return }
+            page = match.row
         }
         onSelect(item)
+        NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
         refresh()
+    }
+    func sidebarRow(_ index: Int) -> NSRect { msSidebarRow(renderer, Int32(index)) }
+
+    // GlassChrome draws the sidebar in Metal, so expose the same rows to
+    // assistive technology without adding another pointer tracking layer.
+    private final class SidebarElement: NSAccessibilityElement {
+        let activate: @MainActor @Sendable () -> Void
+        init(parent: NSView, row: Int, action: @escaping @MainActor @Sendable () -> Void) {
+            self.activate = action
+            super.init()
+            setAccessibilityRole(.button)
+            setAccessibilityEnabled(true)
+            setAccessibilityParent(parent)
+            setAccessibilityIdentifier("sidebar.\(row)")
+        }
+        override func accessibilityPerformPress() -> Bool {
+            let action = activate
+            Task { @MainActor in action() }
+            return true
+        }
+        override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+            selector == #selector(accessibilityPerformPress) || super.isAccessibilitySelectorAllowed(selector)
+        }
+    }
+    private var sidebarElements: [Int: SidebarElement] = [:]
+    override func accessibilityChildren() -> [Any]? {
+        let other = super.accessibilityChildren() ?? []
+        guard !collapsed, let window else { return other }
+        var rows: [Any] = []
+        func add(_ index: Int, _ label: String, _ rect: NSRect, disclosure: Bool = false) {
+            let item = sidebarElements[index] ?? SidebarElement(parent: self, row: index) { [weak self] in
+                guard let self, !self.collapsed else { return }
+                if disclosure { self.setCloudExpanded(!self.cloudExpanded) }
+                else { self.activateRow(index) }
+            }
+            sidebarElements[index] = item
+            item.setAccessibilityLabel(label)
+            item.setAccessibilityFrame(window.convertToScreen(convert(rect, to: nil)))
+            if disclosure { item.setAccessibilityExpanded(cloudExpanded) }
+            else { item.setAccessibilitySelected(visiblePage == index) }
+            rows.append(item)
+        }
+        for (index, destination) in visibleDestinations {
+            let rect = sidebarRow(index)
+            guard !rect.isEmpty else { continue }
+            let title: String
+            switch destination {
+            case .config(let section): title = section.title
+            case .steam: title = "Steam"
+            case .cloud(let section): title = section.title
+            }
+            if index == CloudSection.storage.rawValue {
+                let (arrow, body) = rect.divided(atDistance: 30, from: .maxXEdge)
+                add(index, title, body)
+                add(90, cloudExpanded ? "Collapse Cloud Saves" : "Expand Cloud Saves", arrow, disclosure: true)
+            } else {
+                add(index, title, rect)
+            }
+        }
+        return rows + other
+    }
+
+    private func activateRow(_ row: Int) {
+        guard let destination = visibleDestinations.first(where: { $0.row == row }) else { return }
+        if row == CloudSection.storage.rawValue, row == page {
+            setCloudExpanded(!cloudExpanded)
+        } else {
+            select(destination.item)
+        }
     }
     func configure(search: NSSearchField?, store: Bool, provider: Int) {
         if self.store != store {
@@ -391,6 +503,11 @@ final class GlassChromeView: NSView {
         metal.contentsScale = window.backingScaleFactor
         metrics.scale = Float(metal.contentsScale)
         metrics.sidebar = Float(sidebarWidth)
+        let cloudProgress = reduce ? 1 : min(1, max(0, (now - cloudStart) / 0.22))
+        let target: CGFloat = cloudExpanded ? 1 : 0
+        cloudReveal = cloudProgress == 1 ? target : cloudFrom + (target - cloudFrom) * (1 - pow(1 - cloudProgress, 3))
+        metrics.cloudReveal = Float(cloudReveal)
+        metrics.cloudExpanded = cloudExpanded ? 1 : 0
         metrics.page = Int32(page)
         metrics.apps = page == 1 ? 1 : 0
         metrics.active = window.isKeyWindow ? 1 : 0
@@ -475,8 +592,8 @@ final class GlassChromeView: NSView {
         }
         if tracking { return }
         let scrolling = now < scrollBoostUntil
-        let keepRunning = dissolving || dirtyBackdrop || msMoving(renderer) != 0 || fraction < 1 || sidebarAnimating
-        setClockRate?(sidebarAnimating || fraction < 1 || scrolling)
+        let keepRunning = dissolving || dirtyBackdrop || msMoving(renderer) != 0 || fraction < 1 || sidebarAnimating || cloudProgress < 1
+        setClockRate?(sidebarAnimating || fraction < 1 || scrolling || cloudProgress < 1)
         if keepRunning {
             if let clockLink {
                 clockLink(true)
@@ -527,9 +644,8 @@ final class GlassChromeView: NSView {
         let p = convert(event.locationInWindow, from: nil)
         let result = msInput(renderer, type, Float(p.x), Float(p.y))
         switch result {
-        case 1: select(.config(.apps))
-        case 4: select(.steam)
-        case 5: select(.config(.settings))
+        case 90: setCloudExpanded(!cloudExpanded)
+        case 100...111: activateRow(Int(result) - 100)
         case 20, 21: if store != (result == 21) { onTab(Int(result)-20) }
         case 22, 23: if provider != Int(result)-22 { onProvider(Int(result)-22) }
         case 10: window?.performClose(nil)
@@ -553,11 +669,23 @@ final class GlassChromeView: NSView {
     }
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
-        case 53: cancelOperation(nil)
+        case 53:
+            if pressed != nil || resizeOrigin != nil { cancelOperation(nil) }
+            else { super.keyDown(with: event) }
+        case 123 where !collapsed && CloudSection(rawValue: page) != nil:
+            if visiblePage != CloudSection.storage.rawValue { select(.cloud(.storage)) }
+            else { setCloudExpanded(false) }
+        case 124 where !collapsed && CloudSection(rawValue: page) != nil:
+            if !cloudExpanded { setCloudExpanded(true) }
+            else if page == CloudSection.storage.rawValue { select(.cloud(.library)) }
         case 125 where !collapsed, 126 where !collapsed:
-            let pages: [MainViewController.Item] = [.config(.apps), .steam, .config(.settings)]
-            let index = page == 1 ? 0 : page == 4 ? 1 : 2
-            select(pages[min(2, max(0, index + (event.keyCode == 125 ? 1 : -1)))])
+            let pages = visibleDestinations
+            guard let index = pages.firstIndex(where: { $0.row == visiblePage }) else { return }
+            let next = index + (event.keyCode == 125 ? 1 : -1)
+            guard pages.indices.contains(next) else { return }
+            select(pages[next].item, reveal: false)
+        case 36 where !collapsed, 49 where !collapsed:
+            activateRow(visiblePage)
         default: super.keyDown(with: event)
         }
     }

@@ -33,6 +33,17 @@ final class MainViewController: NSViewController {
     private var importVC: ImportViewController!
     private var configVC: ConfigViewController!
     private let steamVC = SteamViewController()
+    private lazy var cloudVC: CloudSavesViewController = {
+        let controller = CloudSavesViewController()
+        controller.onSectionChange = { [weak self] section in
+            guard let self, case .cloud = self.activeItem else { return }
+            self.activeItem = .cloud(section)
+            self.sidebarVC.showCloudSection(section)
+            self.view.window?.title = section.title
+        }
+        detailContainerVC.addChild(controller)
+        return controller
+    }()
     private var storeVC: StoreViewController!
 
     private var gallery: LibraryGallery?
@@ -46,6 +57,7 @@ final class MainViewController: NSViewController {
     private let search = NSSearchToolbarItem(itemIdentifier: .init("apps.search"))
     enum Item: Equatable {
         case steam
+        case cloud(CloudSection)
         case config(ConfigViewController.Section)
     }
 
@@ -181,6 +193,10 @@ final class MainViewController: NSViewController {
         let child: NSViewController
         let title: String
         switch item {
+        case .cloud(let section):
+            child = cloudVC
+            cloudVC.select(section)
+            title = cloudVC.section.title
         case .steam:
             child = steamVC
             title = "Steam"

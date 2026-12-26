@@ -200,11 +200,10 @@ int msInput(MSChrome *s,int type,float x,float y){
     if((clicked>=31 && clicked<=35) || clicked==38)return clicked;
     auto &nav=w.nav;
     if(!w.old.sidebar||nav.layout.rows.empty())return changed?-1:-2;
-    auto before=nav.selected;
     auto beforePreview=nav.preview;
     auto beforeHeld=nav.held;
     bool navHandled=nav.input({kinds[type],x,y});
-    if(before!=nav.selected)return nav.selected;
+    if(nav.action>=0)return nav.action;
     if(changed || navHandled || beforePreview!=nav.preview || beforeHeld!=nav.held)return -1;
     return -2;
 }
@@ -225,6 +224,14 @@ int msMoving(MSChrome *s){
     const bool searchAnim=w.old.apps && (springMoving(w.searchHover) || springMoving(w.searchPress) || springMoving(w.searchScale));
     return actionsMoving || searchAnim || (w.old.apps && (w.tabs.moving() || w.source.moving())) || (w.old.sidebar && !nav.layout.rows.empty() &&
         (nav.lift!=(nav.held>=0?1.f:0.f) || (!nav.dragging && nav.y!=nav.layout.rows[nav.held>=0?nav.held:nav.selected].y)));
+}
+
+CGRect msSidebarRow(MSChrome *s,int row){
+    if(!s || !s->win) return CGRectZero;
+    auto &nav=s->win->nav;
+    if(!s->win->old.sidebar || row<0 || size_t(row)>=nav.layout.rows.size())return CGRectZero;
+    auto r=nav.layout.rows[row];
+    return CGRectMake(r.x,r.y,r.w,r.h);
 }
 
 int msSearchInk(MSChrome *s){
@@ -293,8 +300,7 @@ void msDraw(MSChrome *s,MSLayout l,CGContextRef art,CGImageRef icon,const char *
         }
     }
     const float backdropScale=(w.toolbarStrip && w.stripPtH>1.f)?float(w.toolbarStrip.height())/w.stripPtH:1.f;
-    if(l.sidebar!=old.sidebar || l.active!=old.active || l.page!=old.page)nav.cancel();
-    nav.selected=l.page;
+    if(l.sidebar!=old.sidebar || l.active!=old.active || l.page!=old.page || l.cloudExpanded!=old.cloudExpanded)nav.cancel();
     if(l.sidebar>3){
         nav.config.surfaceGlass.fillColor=ctx.darkMode?Vec4::rgba(.14,.145,.165,.58):Vec4::rgba(.968,.97,.976,.56);
         nav.config.surfaceGlass.cornerRadius=30;
@@ -302,7 +308,7 @@ void msDraw(MSChrome *s,MSLayout l,CGContextRef art,CGImageRef icon,const char *
         nav.config.selection.bubbleGlass.rimHighlightAmount=ctx.darkMode?.10f:.34f;
         nav.config.selection.bubbleGlass.bleedAmount=0.f;
         auto panel=drawSidebarSurface(ctx,out,tc,l.panelWidth-20,l.sidebar/l.panelWidth,true,s->window.cornerRadius,&nav.config);
-        nav.arrange(panel);
+        nav.arrange(panel,l.page,l.cloudReveal,l.cloudExpanded);
         nav.tick(dt,l.reduceMotion);
         auto firstTopLens=out.glassTopLens.size();
         nav.draw(ctx,out,l.count,{l.accentR,l.accentG,l.accentB,1});
@@ -379,8 +385,8 @@ void msDraw(MSChrome *s,MSLayout l,CGContextRef art,CGImageRef icon,const char *
             const char *hint=l.width-l.searchX<210?"Search":!l.store?"Search Apps":l.provider?"Search Steam":"Search Hubcap";
             putTextCmd(ctx,out,hint,l.searchX+35,34,14,FontWeight::Regular,tc.textPrimary,0,2);
         }
-    }else{
-        putTextCmd(ctx,out,l.page==4?"Steam":"Settings",l.addX+10,34,
+    }else if(l.page>=0 && size_t(l.page)<nav.items.size()){
+        putTextCmd(ctx,out,nav.items[l.page].label,l.addX+10,34,
                    16,FontWeight::Semibold,tc.textPrimary,0,2);
     }
     auto endToolbarLabel=out.texts.size();

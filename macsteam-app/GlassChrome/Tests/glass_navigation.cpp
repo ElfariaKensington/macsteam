@@ -57,7 +57,7 @@ int main() {
     }
 
     Navigation nav;
-    nav.arrange({10,10,184,460});
+    nav.arrange({10,10,184,460},nav.Apps,0,false);
     int calls=0;
     for(int i:{nav.Apps,nav.Steam,nav.Settings})nav.items[i].onSelect=[&]{++calls;};
     auto send=[&](InputEvent::Type type,int row){
@@ -91,6 +91,74 @@ int main() {
     send(InputEvent::MouseUp,nav.Apps);
     nav.tick(.01f,true);
     assert(calls==2 && nav.y==start);
+    // A row moving under a stationary pointer cannot claim the mouse-up.
+    {
+        Navigation changing;
+        changing.arrange({10,10,184,460},nav.Apps,0,false);
+        auto oldPoint=changing.layout.rows[nav.Steam].center();
+        assert(changing.input({InputEvent::MouseDown,oldPoint.x,oldPoint.y}));
+        changing.arrange({10,10,184,460},nav.Apps,1,true);
+        assert(changing.layout.hitTest(oldPoint,changing.items)!=nav.Steam);
+        changing.input({InputEvent::MouseUp,oldPoint.x,oldPoint.y});
+        assert(changing.selected==nav.Apps && changing.action==-1);
+    }
+    // Every visible macSteam row has the same idle frame under the
+    // pointer. Selection, captured drag and disclosure still react.
+    for(bool dark:{false,true})for(bool open:{false,true})for(auto surface:{lg::Rect{10,10,184,460},lg::Rect{10,10,184,646},lg::Rect{10,10,256,740}}){
+        for(int current:{nav.Apps,nav.Cloud,nav.Games,nav.Backups,nav.Sync,nav.Pins,nav.Transfers,nav.Steam,nav.Settings}){
+            Navigation sidebar;
+            sidebar.arrange(surface,current,open?1.f:0.f,open);
+            sidebar.tick(.016f,true);
+            assert(sidebar.layout.maxScroll==0);
+            assert(sidebar.selected==(!open && sidebar.child(current)?sidebar.Cloud:current));
+            assert(sidebar.items[nav.Cloud].label=="Cloud Saves" && sidebarSelectable(sidebar.items[nav.Cloud]));
+            ElementContext ctx;
+            ctx.darkMode=dark;
+            ctx.windowActive=true;
+            ctx.mouse={-10,-10};
+            DrawList idle;
+            sidebar.draw(ctx,idle,9,Vec4::hex(0x007aff));
+            assert(idle.glassOverlay.size()==1 && idle.glassTopLens.empty());
+            for(size_t i=0;i<sidebar.items.size();++i){
+                if(!sidebarSelectable(sidebar.items[i])) continue;
+                assert(sidebar.items[i].indentLevel==(sidebar.child(i)?1:0));
+                auto r=sidebar.layout.rows[i];
+                assert(r.bottom()<=sidebar.layout.viewport.bottom());
+                for(float x:{r.x+2,r.center().x,r.right()-8}){
+                    DrawList moved;
+                    ctx.mouse={x,r.center().y};
+                    sidebar.input({InputEvent::MouseMove,ctx.mouse.x,ctx.mouse.y});
+                    sidebar.draw(ctx,moved,9,Vec4::hex(0x007aff));
+                    assert(moved.texts==idle.texts);
+                    assert(moved.uiOverlayRects.size()==idle.uiOverlayRects.size());
+                    assert(moved.glassOverlay.size()==1 && moved.glassTopLens.empty());
+                    auto &glass=moved.glassOverlay.front();
+                    assert(glass.hoverAmount==0 && glass.hdrHoverShine==0 && glass.pressAmount==0);
+                    assert(glass.pointerX==idle.glassOverlay.front().pointerX);
+                    assert(glass.pointerY==idle.glassOverlay.front().pointerY);
+                }
+            }
+            auto arrow=sidebar.disclosure().center();
+            sidebar.input({InputEvent::MouseDown,arrow.x,arrow.y});
+            sidebar.input(InputEvent::signal(InputEvent::FocusLost));
+            sidebar.input({InputEvent::MouseUp,arrow.x,arrow.y});
+            assert(sidebar.action==-1);
+            sidebar.input({InputEvent::MouseDown,arrow.x,arrow.y});
+            sidebar.input({InputEvent::MouseUp,arrow.x,arrow.y});
+            assert(sidebar.action==Navigation::toggleCloud);
+            auto point=sidebar.layout.rows[open?nav.Games:nav.Cloud].center();
+            ctx.mouse=point;
+            ctx.pointerDown=true;
+            sidebar.input({InputEvent::MouseDown,point.x,point.y});
+            sidebar.tick(.016f,true);
+            DrawList held;
+            sidebar.draw(ctx,held,9,Vec4::hex(0x007aff));
+            assert(held.glassTopLens.size()==1 && held.glassTopLens.front().pressAmount==1);
+            sidebar.input({InputEvent::MouseUp,-10,-10});
+            sidebar.tick(.016f,true);
+            assert(sidebar.lift==0 && sidebar.action==-1);
+        }
+    }
     for(float width:{126.f,146.f}){
         Segment tab;
         tab.control.frame={10,16,width,36};

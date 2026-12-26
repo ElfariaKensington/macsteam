@@ -1057,6 +1057,12 @@ final class GlassPopover: NSObject {
 // The button keeps a stable drawable. Only the independent menu layer
 // fades, so a large menu texture never gets scaled into the closed button.
 final class GlassPicker: GlassButton {
+    var preferredWidth: CGFloat? { didSet { invalidateIntrinsicContentSize() } }
+    override var intrinsicContentSize: NSSize {
+        var size = super.intrinsicContentSize
+        if let preferredWidth { size.width = preferredWidth }
+        return size
+    }
     private var choices: [String] = []
     private(set) var indexOfSelectedItem = -1
     private var monitor: Any?
