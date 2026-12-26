@@ -81,13 +81,11 @@ cd macsteam-app
 bash make_app.sh
 ```
 
-LuaTools Discord sign-in and daily usage use the public anonymous client key.
-Supply it at build time through `LUATOOLS_ANON_KEY` or the ignored file
-`macsteam-app/.luatools-anon-key`. The app bundles this value before signing
-so Finder launches need no environment setup. Never use a user token or service
-key here. GitHub Actions reads the repository secret `LUATOOLS_ANON_KEY`.
-Release builds require it. Development builds without it warn and leave
-LuaTools authentication unavailable.
+LuaTools Discord sign-in and daily usage use the public anonymous client key
+in `macsteam-app/.luatools-anon-key`. The build bundles it before signing so
+Finder launches need no environment setup. To override the default, set
+`LUATOOLS_ANON_KEY` at build time. GitHub Actions uses the repository secret
+of the same name when set. Never use a user token or service key here.
 
 There is also a science experiment in the repo, a macSteam launcher that does not modify the Steam app bundle in any way. It is included for the enjoyment of others, but is not intended to be used. 
 
