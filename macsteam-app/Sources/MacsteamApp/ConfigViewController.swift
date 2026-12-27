@@ -81,7 +81,7 @@ final class ConfigViewController: NSViewController {
         alert.messageText = message
         alert.informativeText = informative
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "Remove")     // .alertFirstButtonReturn
+        alert.addButton(withTitle: "Remove").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")     // .alertSecondButtonReturn
         return alert.runModal() == .alertFirstButtonReturn
     }
@@ -397,22 +397,9 @@ final class ConfigViewController: NSViewController {
             return ok
         }
         list.confirmRemoval = { [weak self, weak list] removed in
-            guard let self, let list else { return true }
-            let baseGames = removed.filter { list.dlcCount(for: $0) > 0 }
-            if let game = baseGames.first, removed.count > 1 {
-                let n = list.dlcCount(for: game)
-                return self.confirmDestructive(
-                    "Remove \(list.displayName(for: game)) and its \(n) DLC?",
-                    informative: "This removes the game and its DLC from the macSteam "
-                        + "configuration. macSteam will no longer unlock the title.")
-            }
-            let names = ListFormatter.localizedString(
-                byJoining: removed.map { list.displayName(for: $0) })
-            let titleNoun = removed.count > 1 ? "these titles" : "the title"
-            return self.confirmDestructive(
-                "Remove \(names)?",
-                informative: "This removes \(names) from the macSteam configuration. "
-                    + "macSteam will no longer unlock \(titleNoun).")
+            guard let self, let list else { return false }
+            let prompt = list.removalPrompt(for: removed)
+            return self.confirmDestructive(prompt.title, informative: prompt.detail)
         }
         return list
     }

@@ -317,7 +317,7 @@ extension HoverPoster {
 
 // Layout and cell reuse can generate enter events without any pointer movement.
 // Only a real mouse move may reveal a poster action.
-final class PosterCollectionView: NSCollectionView {
+class PosterCollectionView: NSCollectionView {
     private weak var hovered: HoverPoster?
     private var appliedHoverCursor = false
     var onPreviewChanged: ((Int) -> Void)?
@@ -428,13 +428,27 @@ final class GalleryActionsController: NSViewController {
     }
 }
 
+private final class LibraryPosterButton: NSButton {
+    private(set) var pressModifiers: NSEvent.ModifierFlags = []
+
+    override func mouseDown(with event: NSEvent) {
+        pressModifiers = event.modifierFlags
+        defer { pressModifiers = [] }
+        super.mouseDown(with: event)
+    }
+}
+
 private final class PosterItem: NSCollectionViewItem, HoverPoster {
     var coverFrame: NSRect { cover.frame }
     private let cover = LibraryArtwork(radius: 12)
     private let label = NSTextField(labelWithString: "")
     private let subtitle = NSTextField(labelWithString: "")
-    var onSelect: ((Int) -> Void)?
-    private let actionButton = NSButton(frame: .zero)
+    var onClick: ((Int, NSEvent.ModifierFlags) -> Bool)?
+    private let actionButton = LibraryPosterButton(frame: .zero)
+    private let check = NSImageView()
+    var selecting = false {
+        didSet { if oldValue != selecting { updateSelection() } }
+    }
     private let shade = NSView()
     private let tile = PosterView()
     private weak var list: AppCardListView?
@@ -462,10 +476,25 @@ private final class PosterItem: NSCollectionViewItem, HoverPoster {
     }
 
     override var isSelected: Bool {
-        didSet {
-            label.font = .systemFont(ofSize: 13, weight: isSelected ? .bold : .semibold)
-        }
+        didSet { updateSelection() }
     }
+
+    private func updateSelection() {
+        let checked = selecting && isSelected
+        label.font = .systemFont(ofSize: 13, weight: isSelected ? .bold : .semibold)
+        check.isHidden = !selecting
+        check.image = checked ? NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil) : nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cover.layer?.borderWidth = checked ? 3 : 0
+        cover.layer?.borderColor = NSColor.controlAccentColor.cgColor
+        check.layer?.backgroundColor = (checked ? NSColor.controlAccentColor : NSColor.black.withAlphaComponent(0.38)).cgColor
+        CATransaction.commit()
+        actionButton.setAccessibilityRole(selecting ? .checkBox : .button)
+        actionButton.setAccessibilityLabel((selecting ? "Select " : "Actions for ") + label.stringValue)
+        actionButton.setAccessibilityValue(selecting ? NSNumber(value: checked) : nil)
+    }
+
     override func loadView() {
         view = tile
         label.font = .systemFont(ofSize: 13, weight: .semibold)
@@ -477,13 +506,25 @@ private final class PosterItem: NSCollectionViewItem, HoverPoster {
         shade.layer?.cornerRadius = 12
         shade.layer?.cornerCurve = .continuous
         shade.isHidden = true
+        check.setAccessibilityElement(false)
+        check.wantsLayer = true
+        check.layer?.cornerRadius = 11
+        check.layer?.borderWidth = 1.5
+        check.layer?.borderColor = NSColor.white.cgColor
+        check.layer?.shadowColor = NSColor.black.cgColor
+        check.layer?.shadowOpacity = 0.28
+        check.layer?.shadowRadius = 3
+        check.layer?.shadowOffset = CGSize(width: 0, height: -1)
+        check.contentTintColor = .white
+        check.symbolConfiguration = .init(pointSize: 12, weight: .bold)
         actionButton.title = ""
         actionButton.focusRingType = .none
         actionButton.isBordered = false
         actionButton.isTransparent = true
         actionButton.target = self
-        actionButton.action = #selector(showActions)
-        [cover, shade, label, subtitle, actionButton].forEach { tile.addSubview($0) }
+        actionButton.action = #selector(clickPoster)
+        [cover, shade, label, subtitle, check, actionButton].forEach { tile.addSubview($0) }
+        updateSelection()
     }
 
     func setHovered(_ inside: Bool) {
@@ -509,6 +550,7 @@ private final class PosterItem: NSCollectionViewItem, HoverPoster {
         let w = view.bounds.width, h = max(0, view.bounds.height - 49)
         cover.frame = NSRect(x: 0, y: 0, width: w, height: h)
         shade.frame = cover.frame
+        check.frame = NSRect(x: w - 32, y: 10, width: 22, height: 22)
         label.frame = NSRect(x: -1, y: h + 9, width: w + 2, height: 18)
         actionButton.frame = tile.bounds
         subtitle.frame = NSRect(x: -1, y: h + 28, width: w, height: 17)
@@ -522,14 +564,15 @@ private final class PosterItem: NSCollectionViewItem, HoverPoster {
         label.stringValue = list.displayName(for: appID)
         tile.toolTip = label.stringValue
         tile.setAccessibilityLabel(label.stringValue)
-        actionButton.setAccessibilityLabel("Actions for " + label.stringValue)
+        updateSelection()
         subtitle.stringValue = node.dlc.isEmpty ? "App ID \(appID)" : "\(node.dlc.count) DLC"
         cover.display(appID, hero: false, header: list.cachedImage(for: appID),
                       deferredFallback: { [weak list] in list?.image(for: appID) })
     }
 
-    @objc private func showActions() {
+    @objc private func clickPoster() {
         guard let id, let list, popover?.isShown != true else { return }
+        if onClick?(id, actionButton.pressModifiers) == true { return }
         let panel = GlassPopover()
         let content = GalleryActionsController(list: list, appID: id)
         content.popover = panel
@@ -541,7 +584,6 @@ private final class PosterItem: NSCollectionViewItem, HoverPoster {
         popover = panel
         updateActionsVisibility()
         panel.show(relativeTo: cover.bounds, of: cover, preferredEdge: .maxX)
-        onSelect?(id)
     }
 
     override func prepareForReuse() {
@@ -549,6 +591,8 @@ private final class PosterItem: NSCollectionViewItem, HoverPoster {
         popover?.close()
         popover = nil
         setHovered(false)
+        selecting = false
+        onClick = nil
         cover.cancel()
         id = nil
     }
@@ -605,6 +649,13 @@ final class GalleryHeader: NSView {
     private let details = NSTextField(labelWithString: "")
     private let heading = NSTextField(labelWithString: "")
     private let showAll = GlassButton()
+    private let selectGames = GlassButton()
+    var onSelectGames: (() -> Void)? {
+        didSet { selectGames.isHidden = onSelectGames == nil || selecting }
+    }
+    var selecting = false {
+        didSet { selectGames.isHidden = onSelectGames == nil || selecting }
+    }
     private var arrows: [NSButton] = []
     private var shortcuts: [NSButton] = []
     private weak var list: AppCardListView?
@@ -654,7 +705,14 @@ final class GalleryHeader: NSView {
         showAll.imagePosition = .imageTrailing
         showAll.target = self
         showAll.action = #selector(toggleAll)
-        [title, details, heading, showAll].forEach { addSubview($0) }
+        selectGames.title = "Select"
+        selectGames.applyCapsuleStyle()
+        selectGames.target = self
+        selectGames.action = #selector(beginSelection)
+        selectGames.isHidden = true
+        selectGames.toolTip = "Select games to remove. You can also Command-click or Shift-click games."
+        selectGames.setAccessibilityLabel("Select games")
+        [title, details, heading, showAll, selectGames].forEach { addSubview($0) }
         for delta in [-1, 1] {
             let label = delta < 0 ? "Previous game" : "Next game"
             let symbol = delta < 0 ? "chevron.left" : "chevron.right"
@@ -975,12 +1033,17 @@ final class GalleryHeader: NSView {
         for (i, button) in arrows.enumerated() {
             button.frame = NSRect(x: right - 90 + CGFloat(i) * 48, y: h - 61, width: 44, height: 38)
         }
-        heading.frame = NSRect(x: left - 2, y: bounds.height - 44, width: w, height: 27)
         showAll.frame = NSRect(x: right - 84, y: bounds.height - 43, width: 88, height: 25)
+        let edge = showAll.isHidden ? right : showAll.frame.minX - 10
+        let size = selectGames.intrinsicContentSize
+        selectGames.frame = NSRect(x: edge - size.width, y: bounds.height - 46, width: size.width, height: size.height)
+        let headingEnd = selectGames.isHidden ? edge : selectGames.frame.minX - 12
+        heading.frame = NSRect(x: left - 2, y: bounds.height - 44, width: max(1, headingEnd - left), height: 27)
     }
 
     @objc private func step(_ sender: NSButton) { onStep?(sender.tag) }
     @objc private func toggleAll() { onAll?() }
+    @objc private func beginSelection() { onSelectGames?() }
     @objc private func openAction(_ sender: NSButton) {
         guard let appID else { return }
         switch sender.tag {
@@ -992,8 +1055,40 @@ final class GalleryHeader: NSView {
     }
 }
 
+private final class LibraryGrid: PosterCollectionView {
+    weak var library: LibraryGallery?
+
+    override func selectAll(_ sender: Any?) { library?.selectAll(sender) }
+
+    override func keyDown(with event: NSEvent) {
+        if library?.isSelecting == true {
+            if deleteKeyCodes.contains(event.keyCode) {
+                if !event.isARepeat { removeApps(nil) }
+                return
+            }
+            if event.keyCode == 53 { cancelOperation(nil); return }
+        }
+        super.keyDown(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if library?.isSelecting == true { library?.endSelection() }
+        else { super.cancelOperation(sender) }
+    }
+
+    // Match the list's File > Remove responder-chain action.
+    @objc func removeApps(_ sender: Any?) { library?.removeSelection() }
+
+    @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(removeApps(_:)) {
+            return library?.isSelecting == true && !selectionIndexPaths.isEmpty
+        }
+        return true
+    }
+}
+
 final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionViewDelegate {
-    private let grid = PosterCollectionView(frame: .zero)
+    private let grid = LibraryGrid(frame: .zero)
     private let flow = NSCollectionViewFlowLayout()
     private let scroll = makeScrollView()
     private let header = GalleryHeader()
@@ -1005,6 +1100,14 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
     private var query = ""
     private var lastBannerID: Int?
     private(set) var currentID: Int?
+    private(set) var isSelecting = false
+    private var rangeAnchor: Int?
+    private let selectionBar = NSStackView()
+    private let divider = NSBox()
+    private let countLabel = NSTextField(labelWithString: "")
+    private lazy var allButton = makeButton(title: "Select All", target: self, action: #selector(toggleSelection))
+    private lazy var removeButton = makeButton(title: "Remove…", target: self, action: #selector(removeSelection))
+    private lazy var cancelButton = makeButton(title: "Cancel", target: self, action: #selector(endSelection))
     var onArtwork: ((Bool) -> Void)?
     var hasArtwork: Bool { !all && query.isEmpty && !games.isEmpty }
     var leadingInset: CGFloat = 0 { didSet { if oldValue != leadingInset { needsLayout = true } } }
@@ -1013,9 +1116,11 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
     init(list: AppCardListView) {
         self.list = list
         super.init(frame: .zero)
+        grid.library = self
         grid.collectionViewLayout = flow
         grid.backgroundColors = [.textBackgroundColor]
         grid.isSelectable = true
+        grid.allowsEmptySelection = true
         grid.register(PosterItem.self, forItemWithIdentifier: reuse)
         grid.dataSource = self
         grid.delegate = self
@@ -1035,6 +1140,8 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
         empty.textColor = .secondaryLabelColor
         empty.alignment = .center
         addSubview(empty)
+        setupSelectionBar()
+        header.onSelectGames = { [weak self] in self?.beginSelection() }
         header.onStep = { [weak self] in self?.step($0) }
         header.onAll = { [weak self] in
             guard let self else { return }
@@ -1047,7 +1154,127 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    // Use collection selection for drawing and keyboard navigation. Convert to IDs
+    // before changing the data source, so filtering can never retarget a removal.
+    var selectedGameIDs: Set<Int> {
+        guard isSelecting else { return [] }
+        return Set(grid.selectionIndexPaths.compactMap { path in
+            games.indices.contains(path.item) ? games[path.item].appID : nil
+        })
+    }
+
+    private func setupSelectionBar() {
+        countLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        countLabel.lineBreakMode = .byTruncatingTail
+        removeButton.contentTintColor = .systemRed
+        removeButton.toolTip = "Remove selected games from the library"
+        selectionBar.orientation = .horizontal
+        selectionBar.alignment = .centerY
+        selectionBar.spacing = 10
+        let space = NSView()
+        space.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        [countLabel, space, allButton, cancelButton, removeButton].forEach { selectionBar.addArrangedSubview($0) }
+        // A hidden stack still resolves its minimum spacing before the first layout.
+        selectionBar.setFrameSize(selectionBar.fittingSize)
+        divider.boxType = .separator
+        divider.isHidden = true
+        selectionBar.isHidden = true
+        addSubview(divider)
+        addSubview(selectionBar)
+    }
+
+    private func updateSelectionBar() {
+        guard isSelecting else { return }
+        let count = grid.selectionIndexPaths.count
+        countLabel.stringValue = "\(count) selected"
+        removeButton.isEnabled = count > 0
+        allButton.title = count == games.count ? "Deselect All" : "Select All"
+    }
+
+    private func setSelectionMode(_ active: Bool) {
+        guard isSelecting != active else { return }
+        grid.clearHover()
+        isSelecting = active
+        rangeAnchor = nil
+        grid.selectionIndexPaths = []
+        grid.allowsMultipleSelection = active
+        for case let item as PosterItem in grid.visibleItems() { item.selecting = active }
+        header.selecting = active
+        selectionBar.isHidden = !active
+        divider.isHidden = !active
+        updateSelectionBar()
+        needsLayout = true
+    }
+
+    func beginSelection() {
+        guard !games.isEmpty else { return }
+        setSelectionMode(true)
+        window?.makeFirstResponder(grid)
+    }
+
+    @objc func endSelection() {
+        setSelectionMode(false)
+        window?.makeFirstResponder(grid)
+    }
+
+    override func selectAll(_ sender: Any?) {
+        guard !games.isEmpty else { return }
+        beginSelection()
+        grid.selectionIndexPaths = Set(games.indices.map { IndexPath(item: $0, section: 0) })
+        updateSelectionBar()
+    }
+
+    @objc private func toggleSelection() {
+        if grid.selectionIndexPaths.count == games.count {
+            grid.selectionIndexPaths = []
+            rangeAnchor = nil
+            updateSelectionBar()
+            window?.makeFirstResponder(grid)
+        } else { selectAll(nil) }
+    }
+
+    @objc func removeSelection() {
+        let ids = selectedGameIDs
+        guard !ids.isEmpty else { return }
+        if list.remove(ids: Array(ids)) { endSelection() }
+        else { window?.makeFirstResponder(grid) }
+    }
+
+    // Ordinary clicks keep the per-game menu. Once in selection mode, a plain
+    // click toggles a tile. Shift replaces the range and Command-Shift adds to it.
+    @discardableResult
+    func clickGame(_ id: Int, modifiers: NSEvent.ModifierFlags) -> Bool {
+        guard isSelecting || !modifiers.isDisjoint(with: [.command, .shift]) else {
+            select(id)
+            return false
+        }
+        guard let index = games.firstIndex(where: { $0.appID == id }) else { return true }
+        beginSelection()
+        var paths = grid.selectionIndexPaths
+        if modifiers.contains(.shift) {
+            let start = games.firstIndex { $0.appID == (rangeAnchor ?? currentID) } ?? index
+            rangeAnchor = games[start].appID
+            if !modifiers.contains(.command) { paths.removeAll() }
+            for i in min(start, index)...max(start, index) {
+                paths.insert(IndexPath(item: i, section: 0))
+            }
+        } else {
+            let path = IndexPath(item: index, section: 0)
+            if !paths.insert(path).inserted { paths.remove(path) }
+            rangeAnchor = id
+        }
+        grid.selectionIndexPaths = paths
+        updateSelectionBar()
+        return true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { setSelectionMode(false) }
+    }
+
     func reload(search: String? = nil) {
+        let selected = selectedGameIDs
         if let search { query = search.trimmingCharacters(in: .whitespacesAndNewlines) }
         games = Array(list.filteredGames.reversed())
         if !games.contains(where: { $0.appID == currentID }) { currentID = games.first?.appID }
@@ -1055,6 +1282,15 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
         empty.isHidden = !games.isEmpty
         header.isHidden = games.isEmpty
         grid.reloadData()
+        if games.isEmpty {
+            setSelectionMode(false)
+        } else if isSelecting {
+            if !games.contains(where: { $0.appID == rangeAnchor }) { rangeAnchor = nil }
+            grid.selectionIndexPaths = Set(games.indices.compactMap { i in
+                selected.contains(games[i].appID) ? IndexPath(item: i, section: 0) : nil
+            })
+            updateSelectionBar()
+        }
         updateHeader()
         if search != nil { scroll.contentView.scroll(to: .zero) }
     }
@@ -1127,7 +1363,7 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
         guard let i = games.firstIndex(where: { $0.appID == id }) else { return }
         lastBannerID = id
         currentID = id
-        grid.selectionIndexPaths = [IndexPath(item: i, section: 0)]
+        if !isSelecting { grid.selectionIndexPaths = [IndexPath(item: i, section: 0)] }
         updateHeader()
     }
     private func step(_ delta: Int) {
@@ -1152,8 +1388,15 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
 
     override func layout() {
         super.layout()
-        scroll.frame = bounds
-        let w = scroll.contentSize.width, left = leadingInset
+        let bottom: CGFloat = isSelecting ? 60 : 0
+        let left = leadingInset
+        scroll.frame = NSRect(x: 0, y: bottom, width: bounds.width, height: max(0, bounds.height - bottom))
+        if isSelecting {
+            let width = max(1, bounds.width - left - 56)
+            selectionBar.frame = NSRect(x: left + 28, y: 14, width: width, height: 32)
+            divider.frame = NSRect(x: left + 28, y: bottom - 1, width: width, height: 1)
+        }
+        let w = scroll.contentSize.width
         header.arrange(flow: flow, width: w, left: left, topInset: 52, artwork: hasArtwork)
         empty.frame = NSRect(x: left, y: bounds.midY - 15, width: w - left, height: 30)
     }
@@ -1163,11 +1406,17 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
     }
     func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
         let item = collectionView.makeItem(withIdentifier: reuse, for: indexPath) as! PosterItem
-        item.onSelect = { [weak self] in self?.select($0) }
+        item.onClick = { [weak self] in self?.clickGame($0, modifiers: $1) ?? true }
+        item.selecting = isSelecting
         item.configure(games[indexPath.item], list: list)
         return item
     }
+    func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) {
+        updateSelectionBar()
+    }
+
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
+        if isSelecting { updateSelectionBar(); return }
         guard let i = indexPaths.first?.item, games.indices.contains(i) else { return }
         lastBannerID = games[i].appID
         currentID = games[i].appID

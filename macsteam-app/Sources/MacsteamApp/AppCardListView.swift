@@ -372,17 +372,35 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 
     func removeGame(_ id: Int) { remove(ids: [id]) }
 
-    private func remove(ids: [Int]) {
-        var removed = Set(ids)
-        for node in games where removed.contains(node.appID) {
-            removed.formUnion(node.dlc.map(\.appID))
-        }
+    @discardableResult
+    func remove(ids: [Int]) -> Bool {
+        let removed = store.config.removalIDs(for: ids)
         let removedList = appIDs.filter { removed.contains($0) }
-        guard !removedList.isEmpty else { NSSound.beep(); return }
-        if let gate = confirmRemoval, !gate(removedList) { return }
-
-        guard performRemoval?(removedList) ?? false else { return }
+        guard !removedList.isEmpty else { return false }
+        if let gate = confirmRemoval, !gate(removedList) { return false }
+        guard performRemoval?(removedList) == true else { return false }
         reloadTree()
+        return true
+    }
+
+    func removalPrompt(for removed: [Int]) -> (title: String, detail: String) {
+        let included = Set(appIDs)
+        let titles = removed.filter { id in
+            guard let parent = store.config.appParents[id], parent != id else { return true }
+            return !included.contains(parent)
+        }
+        let dlc = removed.count - titles.count
+        var parts = [String]()
+        if !titles.isEmpty { parts.append(titles.count == 1 ? "1 game" : "\(titles.count) games") }
+        if dlc > 0 { parts.append(dlc == 1 ? "1 DLC item" : "\(dlc) DLC items") }
+        let summary = parts.joined(separator: " and ")
+        let names = titles.isEmpty ? removed : titles
+        var examples = names.prefix(3).map { displayName(for: $0) }
+        if names.count > examples.count { examples.append("\(names.count - examples.count) more") }
+        let preview = ListFormatter.localizedString(byJoining: examples)
+        let question = removed.count == 1 ? "Remove \(preview)?" : "Remove \(summary)?"
+        let scope = removed.count == 1 ? "" : preview + "\n\n"
+        return (question, scope + "This removes the selected items from your macSteam library. Installed files stay on disk.")
     }
 
     // Clicked row when the right-click is outside the selection, else the whole
@@ -510,7 +528,8 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
 extension AppCardListView: NSMenuDelegate {
     func menu(for id: Int) -> NSMenu {
         let menu = NSMenu()
-        populate(menu, ids: [id])
+        let selected = outline.selectedRowIndexes.compactMap { rowAppID($0) }
+        populate(menu, ids: selected.contains(id) ? selected : [id])
         return menu
     }
 

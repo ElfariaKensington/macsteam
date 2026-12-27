@@ -68,14 +68,21 @@ extension MacsteamConfig {
         return true
     }
 
-    mutating func removeApps(_ ids: [Int]) {
+    // Preview and persist the same transitive set, even for nested DLC.
+    func removalIDs(for ids: [Int]) -> Set<Int> {
         var drop = Set(ids)
-        guard !drop.isEmpty else { return }
+        guard !drop.isEmpty else { return [] }
         while true {
             let next = drop.union(appParents.filter { drop.contains($0.value) }.keys)
             if next.count == drop.count { break }
             drop = next
         }
+        return drop
+    }
+
+    mutating func removeApps(_ ids: [Int]) {
+        let drop = removalIDs(for: ids)
+        guard !drop.isEmpty else { return }
         apps.removeAll { drop.contains($0) }
         depotKeyGroups.removeAll { drop.contains($0.appID) }
         for id in drop {

@@ -350,6 +350,22 @@ extension MainViewController: NSSearchFieldDelegate {
         presentAsSheet(fixesVC)
     }
 
+    // The sidebar may still have focus when the user first opens Apps. A text
+    // field's editor handles its own Select All earlier in the responder chain.
+    private var canSelectGames: Bool {
+        showingApps && !showingStore && usingGallery && !importPopover.isShown && !list.filteredGames.isEmpty
+    }
+
+    override func selectAll(_ sender: Any?) {
+        guard canSelectGames else { super.selectAll(sender); return }
+        gallery?.selectAll(sender)
+    }
+
+    @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(selectAll(_:)) { return canSelectGames }
+        return true
+    }
+
     @objc func findApps() {
         if !showingApps { sidebarVC.select(.config(.apps)) }
         let item = showingStore ? storeVC.search : search
