@@ -956,7 +956,8 @@ final class GlassPopover: NSObject {
             glass.primary = true
             glass.frame = host.bounds.insetBy(dx:-16,dy:-16)
             glass.anchor = host.bounds.offsetBy(dx:16,dy:16)
-            glass.cursor = NSPoint(x:target.midX-frame.minX+16,y:height+16+gap)
+            let localY = root.isFlipped ? frame.maxY - target.midY : target.midY - frame.minY
+            glass.cursor = NSPoint(x: target.midX - frame.minX + 16, y: localY + 16)
         }
         if let source = root.subviews.first {
             let crop = importing ? frame.insetBy(dx:-16,dy:-16) : frame
@@ -980,9 +981,19 @@ final class GlassPopover: NSObject {
         } else { root.addSubview(host) }
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             let spring = CASpringAnimation(keyPath: "transform.scale")
-            spring.fromValue = 0.91; spring.toValue = 1
+            let scale: CGFloat = importing ? 0.86 : 0.91
+            spring.fromValue = scale; spring.toValue = 1
             spring.mass = 1; spring.damping = 29; spring.stiffness = 405
             spring.duration = spring.settlingDuration
+            if importing, let layer = host.layer, let move = spring.copy() as? CASpringAnimation {
+                // Keep the toolbar button fixed in the opening transform, even after edge clamping.
+                let pivot = layer.position
+                move.keyPath = "position"
+                move.fromValue = NSPoint(x: pivot.x + (target.midX - pivot.x) * (1 - scale),
+                                         y: pivot.y + (target.midY - pivot.y) * (1 - scale))
+                move.toValue = pivot
+                layer.add(move, forKey: "openFromImportButton")
+            }
             host.layer?.add(spring, forKey: "open")
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = 0; fade.toValue = 1; fade.duration = 0.14

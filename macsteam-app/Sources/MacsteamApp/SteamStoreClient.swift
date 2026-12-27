@@ -27,6 +27,9 @@ actor SteamStoreClient {
     private var metaCache: [Int: MetaRecord] = [:]
     private var metaLoaded = false
 
+    private var pendingArtworkIDs = Set<Int>()
+    private var artworkBatch: Task<[Int: StoreAppInfo], Never>?
+    private var artworkRequests: [Int: Task<[Int: StoreAppInfo], Never>] = [:]
     private var inFlightImages: [String: Task<Data?, Never>] = [:]
 
     private let session: URLSession
@@ -39,14 +42,14 @@ actor SteamStoreClient {
         ".steamcdn-a.akamaihd.net",
     ]
 
-    private init() {
+    init(artworkDir: URL = Paths.configDir.appendingPathComponent("artwork", isDirectory: true),
+         session: URLSession? = nil) {
         let cfg = URLSessionConfiguration.default
         cfg.requestCachePolicy = .useProtocolCachePolicy
         cfg.urlCache = URLCache(memoryCapacity: 4 << 20, diskCapacity: 32 << 20, directory: nil)
         cfg.timeoutIntervalForRequest = 15
-        session = URLSession(configuration: cfg)
-
-        artworkDir = Paths.configDir.appendingPathComponent("artwork", isDirectory: true)
+        self.session = session ?? URLSession(configuration: cfg)
+        self.artworkDir = artworkDir
         try? FileManager.default.createDirectory(at: artworkDir, withIntermediateDirectories: true)
         metaFile = artworkDir.appendingPathComponent("metadata.json")
 
@@ -69,6 +72,29 @@ actor SteamStoreClient {
     }
 
     // MARK: - Name + header resolution
+
+    // Coalesce visible tiles into GetItems batches. Reused tiles can join an in-flight batch.
+    func artworkInfo(for id: Int) async -> StoreAppInfo? {
+        guard !Task.isCancelled else { return nil }
+        loadMetaCacheIfNeeded()
+        if let rec = metaCache[id], Date().timeIntervalSince(rec.fetchedAt) < Self.metadataTTL {
+            return rec.info
+        }
+        if let existing = artworkRequests[id] { return await existing.value[id] }
+        pendingArtworkIDs.insert(id)
+        let batch = artworkBatch ?? Task {
+            try? await Task.sleep(for: .milliseconds(16))
+            let ids = Array(pendingArtworkIDs)
+            pendingArtworkIDs.removeAll(keepingCapacity: true)
+            artworkBatch = nil
+            let results = await resolve(appIDs: ids)
+            for id in ids { artworkRequests[id] = nil }
+            return results
+        }
+        artworkBatch = batch
+        artworkRequests[id] = batch
+        return await batch.value[id]
+    }
 
     func resolve(appIDs: [Int]) async -> [Int: StoreAppInfo] {
         let wanted = Set(appIDs.filter { $0 > 0 })

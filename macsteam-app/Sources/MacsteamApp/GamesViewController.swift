@@ -8,6 +8,7 @@ final class GamesViewController: NSViewController {
     private let store: ConfigStore
     private let onConfigChanged: () -> Void
     private let client = LuaToolsGamesClient.shared
+    private let fetchPage: @MainActor (String, Int) async throws -> SteamCatalogPage
 
     private var statusIcon: NSImageView!
     private var statusLabel: NSTextField!
@@ -18,8 +19,7 @@ final class GamesViewController: NSViewController {
     private(set) var posters: StorePosterGrid!
     private var emptyState: CatalogEmptyState!
 
-    // The search provider has no browse endpoint. Keep the first shelf editorial
-    // and use the same poster loader and availability checks as search results.
+    // Display the first shelf immediately while the rest of the catalog pages in.
     static let featured = [
         (1145360, "Hades"), (367520, "Hollow Knight"), (504230, "Celeste"),
         (413150, "Stardew Valley"), (683320, "GRIS"), (383870, "Firewatch"),
@@ -27,7 +27,10 @@ final class GamesViewController: NSViewController {
         (588650, "Dead Cells"), (972660, "Spiritfarer"), (275850, "No Man’s Sky"),
         (553420, "TUNIC"), (1332010, "Stray"), (264710, "Subnautica")
     ].map { LuaToolsSteamGame(id: $0.0, name: $0.1, image: nil) }
-    private var games: [LuaToolsSteamGame] = GamesViewController.featured
+    private var catalog = StoreCatalog(seed: GamesViewController.featured)
+    private var games: [LuaToolsSteamGame] { catalog.items }
+    private lazy var retryButton = makeButton(title: "Retry", target: self, action: #selector(retryPage))
+    private var query = ""
     private var isLoading = false
     private var isInstalling = false
     private var installingAppID: Int?
@@ -35,9 +38,13 @@ final class GamesViewController: NSViewController {
     private lazy var hubcapInstaller = HubcapStoreInstaller(store: store)
     private var searchTask: Task<Void, Never>?
     private var usageTask: Task<Void, Never>?
-    private var searchGeneration = 0
 
-    init(store: ConfigStore, onConfigChanged: @escaping () -> Void) {
+    init(store: ConfigStore,
+         fetchPage: (@MainActor (String, Int) async throws -> SteamCatalogPage)? = nil,
+         onConfigChanged: @escaping () -> Void) {
+        self.fetchPage = fetchPage ?? { query, offset in
+            try await LuaToolsGamesClient.shared.catalogPage(query: query, offset: offset)
+        }
         self.store = store
         self.onConfigChanged = onConfigChanged
         super.init(nibName: nil, bundle: nil)
@@ -89,7 +96,8 @@ final class GamesViewController: NSViewController {
         spinner.isDisplayedWhenStopped = false
         spinner.translatesAutoresizingMaskIntoConstraints = false
 
-        let statusRow = NSStackView(views: [statusIcon, statusLabel, spinner,
+        retryButton.isHidden = true
+        let statusRow = NSStackView(views: [statusIcon, statusLabel, spinner, retryButton,
                                             NSView(), usageLabel])
         statusRow.orientation = .horizontal
         statusRow.alignment = .centerY
@@ -106,15 +114,10 @@ final class GamesViewController: NSViewController {
 
         posters = StorePosterGrid(count: { [weak self] in self?.games.count ?? 0 }) { [weak self] index in
             guard let self, self.games.indices.contains(index) else { return nil }
-            let game = self.games[index]
-            let configured = self.store.config.apps.contains(game.id)
-            let busy = self.installingAppID == game.id
-            return .init(id: game.id, name: game.name, detail: "App ID \(game.id)",
-                         actionTitle: configured ? "Added" : (busy ? "Adding…" : "Add"),
-                         enabled: !configured && !self.isInstalling && (self.usageRemaining ?? 1) > 0,
-                         complete: configured, adding: busy, action: { [weak self] in self?.add(game) })
+            return self.poster(for: self.games[index])
         }
 
+        posters.onNearEnd = { [weak self] in self?.loadPage() }
         emptyState = CatalogEmptyState(symbol: "gamecontroller", prompt: "Search Steam",
                                        hint: "Enter a game name or App ID to see results.")
         posters.mount(in: root, empty: emptyState, footer: statusRow)
@@ -123,10 +126,29 @@ final class GamesViewController: NSViewController {
         updateStatus()
     }
 
+    func poster(for game: LuaToolsSteamGame) -> StorePosterGrid.Game {
+        let configured = store.containsApp(game.id)
+        let busy = installingAppID == game.id
+        return .init(id: game.id, name: game.name, detail: "App ID \(game.id)",
+                     actionTitle: configured ? "Remove" : (busy ? "Adding…" : "Add"),
+                     enabled: !isInstalling && (configured || (usageRemaining ?? 1) > 0),
+                     complete: configured, adding: busy, action: { [weak self] in
+            guard let self, !self.isInstalling else { return }
+            guard configured else { self.add(game); return }
+            do {
+                try self.store.removeApps([game.id])
+                self.onConfigChanged()
+            } catch {
+                self.setStatus(error.localizedDescription, tone: .bad)
+            }
+        })
+    }
+
     override func viewDidAppear() {
         super.viewDidAppear()
         store.load()
-        if searchField.stringValue.isEmpty { showFeatured() }
+        posters.refreshActions()
+        posters.needsLayout = true
         refreshUsage()
     }
 
@@ -138,61 +160,67 @@ final class GamesViewController: NSViewController {
 
     // MARK: - Search
 
-    private func showFeatured() {
-        games = Self.featured
-        posters.isHidden = false
-        emptyState.isHidden = true
-        posters.reloadData()
-        posters.contentView.scroll(to: .zero)
-        setBusy(false)
+    private func scheduleSearch(_ input: String) {
+        searchTask?.cancel()
+        searchTask = nil
+        query = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        retryButton.isHidden = true
+        catalog = StoreCatalog(seed: query.isEmpty ? Self.featured : [])
+        posters.beginSearch(query)
+        if query.isEmpty {
+            emptyState.isHidden = true
+            posters.reloadData()
+            setBusy(false)
+        } else {
+            loadPage(debounce: true)
+            showEmpty("Searching Steam…")
+        }
     }
 
-    private func scheduleSearch(_ query: String) {
-        posters.beginSearch(query)
-        searchTask?.cancel()
-        searchGeneration += 1
-        let generation = searchGeneration
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            showFeatured()
-            return
-        }
-        setBusy(true)
-        showEmpty("Searching Steam…")
-        searchTask = Task { [weak self] in
-            guard let self else { return }
-            try? await Task.sleep(nanoseconds: 380_000_000)
-            guard !Task.isCancelled else { return }
+    @objc private func retryPage() {
+        retryButton.isHidden = true
+        loadPage()
+    }
+
+    private func loadPage(debounce: Bool = false) {
+        guard searchTask == nil, catalog.hasMore, retryButton.isHidden else { return }
+        let offset = catalog.offset
+        let first = games.isEmpty
+        searchTask = Task { [weak self, fetchPage, query] in
             do {
-                let results = try await client.search(trimmed)
-                guard !Task.isCancelled, generation == self.searchGeneration else { return }
-                self.games = results
-                self.posters.contentView.scroll(to: .zero)
-                self.setBusy(false)
-                self.posters.reloadData()
-                if results.isEmpty {
-                    self.showEmpty("No Steam games matched that search.")
+                if debounce { try await Task.sleep(for: .milliseconds(380)) }
+                let page = try await fetchPage(query, offset)
+                guard !Task.isCancelled, let self else { return }
+                let inserted = self.catalog.append(page.games, consumed: page.consumed, more: page.hasMore)
+                if first {
+                    if self.games.isEmpty {
+                        self.showEmpty("No Steam games matched that search.")
+                    } else {
+                        self.emptyState.isHidden = true
+                        self.posters.reloadData()
+                    }
                 } else {
-                    self.posters.isHidden = false
-                    self.emptyState.isHidden = true
+                    self.posters.appendItems(inserted)
                 }
-                self.updateStatus()
-            } catch {
-                guard !Task.isCancelled, generation == self.searchGeneration else { return }
+                self.searchTask = nil
                 self.setBusy(false)
-                self.games = []
-                self.posters.reloadData()
-                self.showEmpty(error.localizedDescription)
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.searchTask = nil
+                self.retryButton.isHidden = false
+                self.setBusy(false)
+                if first { self.showEmpty(error.localizedDescription) }
                 self.updateStatus(error: error.localizedDescription)
             }
         }
+        setBusy(true)
     }
 
     // MARK: - Add flow
 
     private func add(_ game: LuaToolsSteamGame) {
         guard !isInstalling else { return }
-        if store.config.apps.contains(game.id) { return }
+        if store.containsApp(game.id) { return }
         isInstalling = true
         installingAppID = game.id
         posters.refreshActions()
@@ -333,7 +361,6 @@ final class GamesViewController: NSViewController {
         } else {
             emptyState.configure(symbol: "magnifyingglass", prompt: "No results", hint: text)
         }
-        games.removeAll()
         posters.reloadData()
         emptyState.isHidden = false
     }

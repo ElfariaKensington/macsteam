@@ -2,9 +2,42 @@
 #include "../Navigation.hpp"
 #include "../Segment.hpp"
 #include "../Contrast.hpp"
+#include "../PosterAction.hpp"
 #include <cassert>
 using namespace macsteam;
 int main() {
+    for(char glyph : {'+', '-', ' '}) {
+        ElementContext ctx;
+        ctx.windowActive = true;
+        ctx.showButtonFocusRings = false;
+        ctx.vpW = ctx.vpH = 68;
+        GlassButton button;
+        button.frame = {8,8,52,52};
+        button.input({InputEvent::MouseDown,34,34});
+        button.input({InputEvent::MouseMove,86,41});
+        for(int frame=0; frame<36; ++frame) {
+            if(frame==16)button.input({InputEvent::MouseUp,34,34});
+            button.tick(1.f/60,false);
+            DrawList out;
+            button.draw(ctx,out);
+            const auto &shape=out.glassMain.at(0).shapes[0];
+            if(frame==12)assert(shape.cx>34 && shape.stretchX>shape.stretchY);
+            drawPosterAction(ctx,out,glyph);
+            const size_t strokes=glyph=='+' ? 2 : glyph=='-' ? 1 : 0;
+            assert(out.uiMainRects.size()==2*strokes);
+            for(size_t i=0;i<strokes;++i){
+                auto &shadow=out.uiMainRects[i];
+                auto &r=out.uiMainRects[strokes+i];
+                assert(shadow.x==r.x && shadow.y==r.y && shadow.w==r.w && shadow.h==r.h);
+                assert(shadow.shadowColor.w>0 && r.shadowColor.w==0 && r.fillColor.w==1);
+                assert(std::abs(r.x+r.w/2-shape.cx)<.001f);
+                assert(std::abs(r.y+r.h/2-shape.cy)<.001f);
+                assert(std::abs(r.w-(i ? 4.5f : 28.5f)*shape.scale*shape.stretchX)<.001f);
+                assert(std::abs(r.h-(i ? 28.5f : 4.5f)*shape.scale*shape.stretchY)<.001f);
+            }
+        }
+    }
+
     Contrast ink;
     ink.sample({},8,8,14,true);
     assert(ink.light && !ink.initialized);

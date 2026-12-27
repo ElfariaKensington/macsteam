@@ -18,14 +18,20 @@ final class HubcapViewController: NSViewController {
     private var copyStatusButton: NSButton!
     private var spinner: NSProgressIndicator!
     private var emptyState: CatalogEmptyState!
-    private var allGames: [HubcapGame] = []
-    private var games: [HubcapGame] = []
+    private var library = StoreCatalog<HubcapGame>()
+    private var searchResults: [HubcapGame]?
+    private var games: [HubcapGame] { searchResults ?? library.items }
     private var totalCount = 0
-    private var loadedOffset = 0
+    private var pageTask: Task<Void, Never>?
+    private var pageFailed = false
+    private var canLoadMore: Bool {
+        searchResults == nil && !isBusy && pageTask == nil && library.hasMore && library.offset < totalCount
+    }
     private var installingAppID: Int?
     private var isBusy = false
     private var isSearching = false
     private var searchGeneration = 0
+    private var activeQuery = ""
     private var searchTask: Task<Void, Never>?
 
     init(store: ConfigStore, onConfigChanged: @escaping () -> Void) {
@@ -63,15 +69,7 @@ final class HubcapViewController: NSViewController {
 
         posters = StorePosterGrid(count: { [weak self] in self?.games.count ?? 0 }) { [weak self] index in
             guard let self, self.games.indices.contains(index) else { return nil }
-            let game = self.games[index]
-            let installed = self.isInstalled(game)
-            let available = game.appID != nil && game.manifestAvailable
-            let detail = "App ID \(game.id)  ·  \(game.appType?.capitalized ?? "App")"
-            return .init(id: game.appID, name: game.name, detail: detail,
-                         actionTitle: installed ? "Installed" : (available ? "Install" : "No manifest"),
-                         enabled: available && !installed && !self.isBusy, complete: installed,
-                         adding: self.installingAppID != nil && self.installingAppID == game.appID,
-                         action: { [weak self] in self?.install(game: game) })
+            return self.poster(for: self.games[index])
         }
 
         emptyState = CatalogEmptyState(
@@ -133,24 +131,49 @@ final class HubcapViewController: NSViewController {
         footer.translatesAutoresizingMaskIntoConstraints = false
         footerStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        posters.onNearEnd = { [weak self] in
+            guard let self, !self.pageFailed, self.canLoadMore else { return }
+            self.loadMoreLibrary()
+        }
+        loadMoreButton.isEnabled = false
         catalogFooter = footer
         posters.mount(in: root, empty: emptyState, footer: footer)
         updateEmptyState()
         view = root
     }
 
+    func poster(for game: HubcapGame) -> StorePosterGrid.Game {
+        let installed = isInstalled(game)
+        let available = game.appID != nil && game.manifestAvailable
+        let detail = "App ID \(game.id)  ·  \(game.appType?.capitalized ?? "App")"
+        return .init(id: game.appID, name: game.name, detail: detail,
+                     actionTitle: installed ? "Remove" : (available ? "Install" : "No manifest"),
+                     enabled: !isBusy && (installed || available), complete: installed,
+                     adding: installingAppID != nil && installingAppID == game.appID,
+                     action: { [weak self] in
+            guard let self, !self.isBusy, let id = game.appID else { return }
+            guard installed else { self.install(game: game); return }
+            do {
+                try self.store.removeApps([id])
+                self.onConfigChanged()
+            } catch {
+                self.setStatus(error.localizedDescription, tone: .bad)
+            }
+        })
+    }
+
     override func viewDidAppear() {
         super.viewDidAppear()
-
-
+        posters.needsLayout = true
         refreshInstalledState()
-        if !isBusy && allGames.isEmpty && searchField.stringValue.isEmpty {
+        if !isBusy && library.items.isEmpty && searchField.stringValue.isEmpty {
             loadLibrary(reset: true)
         }
     }
 
     deinit {
         searchTask?.cancel()
+        pageTask?.cancel()
     }
 
     func credentialsChanged() {
@@ -159,11 +182,13 @@ final class HubcapViewController: NSViewController {
         searchGeneration += 1
         isSearching = false
         searchField.stringValue = ""
-        posters.beginSearch("")
-        allGames.removeAll()
-        games.removeAll()
+        activeQuery = ""
+        pageTask?.cancel()
+        pageTask = nil
+        library = StoreCatalog()
+        searchResults = nil
         totalCount = 0
-        loadedOffset = 0
+        posters.beginSearch("")
         posters.reloadData()
         updateEmptyState()
         setBusy(false)
@@ -184,7 +209,7 @@ final class HubcapViewController: NSViewController {
     // MARK: Search
 
     @objc private func searchFieldSubmitted() {
-        scheduleSearch()
+        scheduleSearch(immediate: true)
     }
 
     @objc private func refreshLibrary() {
@@ -213,17 +238,25 @@ final class HubcapViewController: NSViewController {
     }
 
     private func scheduleSearch(immediate: Bool = false) {
+        let query = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Ending editing by pressing a poster must not reload the item under the pointer.
+        guard immediate || query != activeQuery else { return }
+        activeQuery = query
         searchTask?.cancel()
         searchGeneration += 1
         let generation = searchGeneration
         isSearching = false
         updateActivityIndicator()
 
-        let query = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty {
+            pageTask?.cancel()
+            pageTask = nil
+            updateActivityIndicator()
+        }
+        searchResults = query.isEmpty ? nil : []
         posters.beginSearch(query)
 
         if query.isEmpty {
-            games = deduplicateAndSort(allGames)
             posters.reloadData()
             emptyState.configure(
                 symbol: "books.vertical",
@@ -238,7 +271,6 @@ final class HubcapViewController: NSViewController {
         loadMoreButton.isEnabled = false
 
         guard query.count >= 3 else {
-            games.removeAll()
             posters.reloadData()
             emptyState.configure(
                 symbol: "text.magnifyingglass",
@@ -251,7 +283,6 @@ final class HubcapViewController: NSViewController {
         }
 
         guard let key = currentKey() else {
-            games.removeAll()
             posters.reloadData()
             emptyState.configure(
                 symbol: "key",
@@ -268,7 +299,6 @@ final class HubcapViewController: NSViewController {
             prompt: "Searching Hubcap…",
             hint: "Looking across the Hubcap catalog."
         )
-        games.removeAll()
         posters.reloadData()
         emptyState.isHidden = false
         setStatus("Searching Hubcap for “\(query)”…", tone: .neutral)
@@ -307,7 +337,7 @@ final class HubcapViewController: NSViewController {
 
             isSearching = false
             updateActivityIndicator()
-            games = deduplicateAndSort(results)
+            searchResults = deduplicateAndSort(results)
             posters.reloadData()
 
             emptyState.configure(
@@ -332,7 +362,6 @@ final class HubcapViewController: NSViewController {
 
             isSearching = false
             updateActivityIndicator()
-            games.removeAll()
             posters.reloadData()
             emptyState.configure(
                 symbol: "exclamationmark.triangle",
@@ -344,68 +373,65 @@ final class HubcapViewController: NSViewController {
         }
     }
 
-    private func applyLibraryRows() {
-        games = deduplicateAndSort(allGames)
-        posters.reloadData()
-        emptyState.configure(
-            symbol: "books.vertical",
-            prompt: "Browse the Hubcap library",
-            hint: "Search for a game or scroll through the catalog."
-        )
-        updateEmptyState()
-        loadMoreButton.isEnabled =
-            !isBusy &&
-            searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            loadedOffset < totalCount
-    }
-
     private func loadLibrary(reset: Bool) {
-        guard !isBusy, let key = currentKey() else { return }
-
-        let offset = reset ? 0 : loadedOffset
-        setBusy(true, status: reset ? "Loading first 100 games…" : "Loading 100 more games…")
-
-        Task {
+        guard !isBusy, reset || canLoadMore, let key = currentKey() else { return }
+        if reset {
+            pageTask?.cancel()
+            setBusy(true, status: "Loading first 100 games…")
+        }
+        let offset = reset ? 0 : library.offset
+        pageFailed = false
+        loadMoreButton.isEnabled = false
+        pageTask = Task { [weak self, client] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    self.pageTask = nil
+                    if reset { self.setBusy(false) }
+                    self.loadMoreButton.isEnabled = self.canLoadMore
+                    self.updateActivityIndicator()
+                }
+            }
             do {
-                // Keep foreground pagination at 100 items so the first screen stays responsive.
-                let page = try await client.libraryPage(
-                    apiKey: key,
-                    limit: 100,
-                    offset: offset
-                )
-
-                guard HubcapCredentialStore.apiKey == key else { return }
-                let merged: [HubcapGame] = reset ? page.games : (allGames + page.games)
-                allGames = deduplicateAndSort(merged)
-                loadedOffset = offset + page.games.count
+                let page = try await client.libraryPage(apiKey: key, limit: 100, offset: offset)
+                guard !Task.isCancelled, HubcapCredentialStore.apiKey == key else { return }
+                if reset { library = StoreCatalog() }
                 totalCount = page.totalCount
-
-                applyLibraryRows()
-                updateCatalogStatus()
-                setBusy(false)
+                let inserted = library.append(page.games, consumed: page.games.count,
+                                              more: offset + page.games.count < totalCount)
+                if reset {
+                    searchResults = nil
+                    posters.beginSearch("")
+                    posters.reloadData()
+                    emptyState.configure(symbol: "books.vertical", prompt: "Browse the Hubcap library",
+                                         hint: "Search for a game or scroll through the catalog.")
+                    updateEmptyState()
+                } else {
+                    posters.appendItems(inserted)
+                }
+                if !isBusy || reset { updateCatalogStatus() }
             } catch {
-                setBusy(false)
+                guard !Task.isCancelled else { return }
+                pageFailed = true
                 setStatus(error.localizedDescription, tone: .bad)
             }
         }
+        updateActivityIndicator()
     }
 
     private func updateCatalogStatus() {
-        if allGames.isEmpty {
+        if library.items.isEmpty {
             setStatus("Hubcap returned no games.", tone: .neutral)
-        } else if loadedOffset < totalCount {
+        } else if library.offset < totalCount {
             setStatus(
-                "Showing \(allGames.count) of \(totalCount) games. Load 100 more to continue.",
+                "Showing \(library.items.count) of \(totalCount) games.",
                 tone: .ok
             )
         } else {
-            setStatus("Showing all \(allGames.count) Hubcap games.", tone: .ok)
+            setStatus("Showing all \(library.items.count) Hubcap games.", tone: .ok)
         }
 
-        loadMoreButton.isEnabled =
-            !isBusy &&
-            searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            loadedOffset < totalCount
+        loadMoreButton.isEnabled = canLoadMore
     }
 
     // MARK: Install
@@ -424,7 +450,7 @@ final class HubcapViewController: NSViewController {
     }
 
     private func install(game: HubcapGame) {
-        guard !isBusy, let appID = game.appID, currentKey() != nil else { return }
+        guard !isBusy, let appID = game.appID, !store.containsApp(appID), currentKey() != nil else { return }
         installingAppID = appID
         setBusy(true)
         Task {
@@ -463,7 +489,7 @@ final class HubcapViewController: NSViewController {
 
     private func isInstalled(_ game: HubcapGame) -> Bool {
         guard let appID = game.appID else { return false }
-        return store.config.apps.contains(appID)
+        return store.containsApp(appID)
     }
 
     func refreshInstalledState() {
@@ -526,10 +552,7 @@ final class HubcapViewController: NSViewController {
         refreshButton.isEnabled = !busy
         posters.refreshActions()
 
-        loadMoreButton.isEnabled =
-            !busy &&
-            searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            loadedOffset < totalCount
+        loadMoreButton.isEnabled = canLoadMore
 
         if let status {
             setStatus(status, tone: .neutral)
@@ -537,7 +560,7 @@ final class HubcapViewController: NSViewController {
     }
 
     private func updateActivityIndicator() {
-        let active = (isBusy && installingAppID == nil) || isSearching
+        let active = (isBusy && installingAppID == nil) || isSearching || pageTask != nil
         spinner.isHidden = !active
         if active {
             spinner.startAnimation(nil)

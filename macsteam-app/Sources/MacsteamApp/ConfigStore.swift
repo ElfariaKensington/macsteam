@@ -3,7 +3,16 @@ import Foundation
 import CryptoKit
 
 final class ConfigStore {
-    private(set) var config = MacsteamConfig()
+    private(set) var config = MacsteamConfig() {
+        didSet { appIDs = nil }
+    }
+    private var appIDs: Set<Int>?
+
+    // Build the membership index once per config revision, not once per visible tile.
+    func containsApp(_ id: Int) -> Bool {
+        if appIDs == nil { appIDs = Set(config.apps) }
+        return appIDs?.contains(id) == true
+    }
 
     private let configFile: URL
     private let backupDir: URL
@@ -42,7 +51,12 @@ final class ConfigStore {
         reconcileWithDiskIfChanged()
         let previous = config
         change(&config)
-        try writeAtomically()
+        do {
+            try writeAtomically()
+        } catch {
+            config = previous
+            throw error
+        }
         if config != previous {
             onConfigSaved?(previous, config)
         }

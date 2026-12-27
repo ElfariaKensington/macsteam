@@ -122,6 +122,29 @@ final class CatalogEmptyState: NSStackView {
     }
 }
 
+// Offset counts server rows, including duplicates and non-app results.
+// Keep existing indices stable so an in-progress click cannot change its target.
+struct StoreCatalog<Item: Identifiable> {
+    private(set) var items: [Item]
+    private var seen: Set<Item.ID>
+    private(set) var offset = 0
+    private(set) var hasMore = true
+
+    init(seed: [Item] = []) {
+        items = seed
+        seen = Set(seed.map(\.id))
+    }
+
+    @discardableResult
+    mutating func append(_ page: [Item], consumed: Int, more: Bool) -> Range<Int> {
+        let start = items.count
+        for item in page where seen.insert(item.id).inserted { items.append(item) }
+        offset += consumed
+        hasMore = more && consumed > 0 && items.count > start
+        return start..<items.count
+    }
+}
+
 // Catalogs page independently. Only materialize a poster and its action for visible games.
 final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDelegate {
     struct Game {
@@ -147,6 +170,7 @@ final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollect
     private var searching = false
     var insets: () -> NSEdgeInsets = { NSEdgeInsets() }
     var onArtwork: ((Bool) -> Void)?
+    var onNearEnd: (() -> Void)?
     private var hasArtwork: Bool { !all && !searching }
     private var bannerCount: Int { count() > 0 ? count() : GamesViewController.featured.count }
     private var emptyCenter: NSLayoutConstraint?
@@ -248,6 +272,12 @@ final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollect
         guard window != nil else { return }
         let visible = hasArtwork && contentView.bounds.minY < header.heroHeight
         onArtwork?(visible)
+
+        let viewport = contentView.bounds
+        guard !isHiddenOrHasHiddenAncestor, viewport.height > 0, count() > 0,
+              collection.frame.height > 0 else { return }
+        let lookahead = max(viewport.height, 2 * (flow.itemSize.height + flow.minimumLineSpacing))
+        if collection.frame.height - viewport.maxY <= lookahead { onNearEnd?() }
     }
 
     override func viewDidMoveToWindow() {
@@ -327,6 +357,16 @@ final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollect
 
     func reloadData() { collection.reloadData(); updateHeader() }
 
+    func appendItems(_ indices: Range<Int>) {
+        guard !indices.isEmpty else { return }
+        let paths = Set(indices.map { IndexPath(item: $0, section: 0) })
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            collection.insertItems(at: paths)
+        }
+        needsLayout = true
+    }
+
     // Keep the cover and scroll position intact while the action changes.
     func refreshActions() {
         for case let item as StorePoster in collection.visibleItems() {
@@ -355,16 +395,17 @@ final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollect
 }
 
 final class PosterActionButton: NSButton {
-    var posterCursor: NSCursor? { complete || isEnabled ? .pointingHand : nil }
-    var isShowingOverlay: Bool { symbol.opacity > 0 }
+    var posterCursor: NSCursor? { isEnabled ? .pointingHand : nil }
+    var isShowingOverlay: Bool { tint.opacity > 0 }
     private var pointerInside = false
-    private var complete = false
+    private var trackingPress = false
+    private var gameID: Int?
     private var adding = false
     private var releaseGen: UInt64 = 0
-    private let glass = GlassSurface(frame:.zero)
+    private let glass = GlassSurface(frame: .zero)
     weak var artwork: LibraryArtwork?
     private let tint = CALayer()
-    private let symbol = CALayer()
+    private var spinner: CAShapeLayer?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -378,62 +419,54 @@ final class PosterActionButton: NSButton {
         glass.kind = 8
         glass.autoresizingMask = []
         addSubview(glass)
-        tint.zPosition = 1
-        symbol.zPosition = 2
+        glass.layer?.zPosition = 1
         tint.backgroundColor = NSColor.black.withAlphaComponent(0.32).cgColor
-        tint.opacity = 0
         layer?.addSublayer(tint)
-        symbol.backgroundColor = NSColor.clear.cgColor
-        symbol.opacity = 0
-        symbol.cornerRadius = 26
-        symbol.shadowColor = NSColor.black.cgColor
-        symbol.shadowRadius = 5
-        symbol.shadowOpacity = 0.55
-        symbol.shadowOffset = .zero
-        layer?.addSublayer(symbol)
         resetForReuse()
     }
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(_ game: StorePosterGrid.Game) {
-        adding = game.adding
-        complete = game.complete && !adding
-        isEnabled = game.enabled && !complete && !adding
-        let label = (adding ? "Adding" : game.actionTitle) + " " + game.name
+        let enabled = game.enabled && !game.adding
+        let glyph = enabled ? (game.complete ? "-" : "+") : ""
+        if trackingPress && (game.id != gameID || glyph != glass.label) { cancelOperation(nil) }
+        gameID = game.id
+        isEnabled = enabled
+        glass.label = glyph
+        let label = (game.adding ? "Adding" : game.actionTitle) + " " + game.name
         setAccessibilityLabel(label)
         toolTip = label
-        symbol.sublayers = nil
-        if adding || complete || isEnabled {
-            let mark = CAShapeLayer()
-            let path = CGMutablePath()
-            if adding {
-                path.addArc(center: CGPoint(x: 26, y: 26), radius: 12, startAngle: 0,
-                            endAngle: .pi * 1.5, clockwise: false)
-            } else {
-                path.move(to: CGPoint(x: 14, y: 26))
-                path.addLine(to: CGPoint(x: 38, y: 26))
-                if !complete {
-                    path.move(to: CGPoint(x: 26, y: 14))
-                    path.addLine(to: CGPoint(x: 26, y: 38))
-                }
-            }
-            mark.frame = CGRect(x: 0, y: 0, width: 52, height: 52)
-            mark.path = path
-            mark.fillColor = nil
-            mark.strokeColor = NSColor.white.cgColor
-            mark.lineWidth = adding ? 3 : 4.5
-            mark.lineCap = .round
-            symbol.addSublayer(mark)
-            if adding {
-                let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-                spin.fromValue = 0
-                spin.toValue = 2 * Double.pi
-                spin.duration = 0.8
-                spin.repeatCount = .infinity
-                mark.add(spin, forKey: "adding")
-            }
+        if adding != game.adding {
+            adding = game.adding
+            updateSpinner()
         }
         setHovered(pointerInside)
+        if isShowingOverlay { glass.paint() }
+    }
+
+    private func updateSpinner() {
+        spinner?.removeFromSuperlayer()
+        spinner = nil
+        guard adding else { return }
+        let mark = CAShapeLayer()
+        mark.bounds = CGRect(x: 0, y: 0, width: 52, height: 52)
+        mark.position = CGPoint(x: 34, y: 34)
+        let path = CGMutablePath()
+        path.addArc(center: CGPoint(x: 26, y: 26), radius: 12, startAngle: 0,
+                    endAngle: .pi * 1.5, clockwise: false)
+        mark.path = path
+        mark.fillColor = nil
+        mark.strokeColor = NSColor.white.cgColor
+        mark.lineWidth = 3
+        mark.lineCap = .round
+        glass.layer?.addSublayer(mark)
+        spinner = mark
+        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+        spin.fromValue = 0
+        spin.toValue = 2 * Double.pi
+        spin.duration = 0.8
+        spin.repeatCount = .infinity
+        mark.add(spin, forKey: "adding")
     }
 
     override func layout() {
@@ -441,9 +474,7 @@ final class PosterActionButton: NSButton {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         tint.frame = bounds
-        if symbol.opacity > 0 { updateGlass() }
-        symbol.bounds = NSRect(x: 0, y: 0, width: 52, height: 52)
-        symbol.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        if isShowingOverlay { updateGlass() }
         CATransaction.commit()
     }
 
@@ -456,32 +487,50 @@ final class PosterActionButton: NSButton {
         glass.anchor = bounds.offsetBy(dx:-frame.minX,dy:-frame.minY)
         glass.paint()
     }
-    override func mouseDown(with event:NSEvent) {
+    override func mouseDown(with event: NSEvent) {
         guard isEnabled else { return }
         setHovered(true)
         window?.makeFirstResponder(self)
-        glass.input(event,1)
+        trackingPress = true
+        glass.input(event, 1)
     }
-    override func mouseDragged(with event:NSEvent) { glass.input(event,0) }
-    override func mouseUp(with event:NSEvent) {
-        if glass.input(event,2) > 0 && isEnabled { sendAction(action,to:target) }
-    }
-    override func cancelOperation(_ sender:Any?) { glass.input(nil,3) }
 
-    override func highlight(_ flag: Bool) {
-        super.highlight(flag)
-        guard isEnabled, pointerInside else { return }
-        animateScale(to: flag ? 0.89 : 1, spring: !flag)
+    override func mouseDragged(with event: NSEvent) {
+        if trackingPress { glass.input(event, 0) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard trackingPress else { return }
+        trackingPress = false
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        let clicked = glass.input(event, 2) > 0
+        setHovered(inside)
+        if clicked && inside && isEnabled { sendAction(action, to: target) }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        guard trackingPress else { return }
+        trackingPress = false
+        glass.input(nil, 3)
+        setHovered(false)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(cancelOperation(_:)),
+                                                   name: NSWindow.didResignKeyNotification, object: window)
+        } else {
+            trackingPress = false
+        }
     }
 
     private func animateScale(to target: CGFloat, spring: Bool) {
+        guard let surface = glass.layer else { return }
         let key = "transform.scale"
-        let from = (symbol.presentation() ?? symbol).value(forKeyPath: key)
-        symbol.removeAnimation(forKey: "posterScale")
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        symbol.setValue(target, forKeyPath: key)
-        CATransaction.commit()
+        let from = surface.presentation()?.value(forKeyPath: key) ?? (spring ? 0.76 : 1)
+        surface.removeAnimation(forKey: "posterScale")
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         let animation: CABasicAnimation
         if spring {
@@ -498,21 +547,22 @@ final class PosterActionButton: NSButton {
         }
         animation.fromValue = from
         animation.toValue = target
-        symbol.add(animation, forKey: "posterScale")
+        surface.add(animation, forKey: "posterScale")
     }
 
     func setHovered(_ requested: Bool) {
         pointerInside = requested
-        let visible = adding || (requested && (complete || isEnabled))
+        let visible = adding || ((requested || trackingPress) && isEnabled)
         let opacity: Float = visible ? 1 : 0
-        guard symbol.opacity != opacity else { return }
+        guard tint.opacity != opacity else { return }
         releaseGen &+= 1
         let gen = releaseGen
         let motion = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        artwork?.actionVisible = visible
         if visible { updateGlass() }
-        for part in [tint, symbol, glass.layer].compactMap({ $0 }) {
+        for part in [tint, glass.layer].compactMap({ $0 }) {
             let start = part.presentation()?.opacity ?? part.opacity
             part.removeAnimation(forKey: "posterFade")
             part.opacity = opacity
@@ -540,7 +590,7 @@ final class PosterActionButton: NSButton {
     }
 
     func releaseGlassIfHidden() {
-        guard symbol.opacity == 0 else { return }
+        guard !isShowingOverlay else { return }
         glass.releaseResources()
         if glass.frame != .zero { glass.frame = .zero }
     }
@@ -549,20 +599,19 @@ final class PosterActionButton: NSButton {
         releaseGen &+= 1
         pointerInside = false
         adding = false
-        complete = false
+        trackingPress = false
+        gameID = nil
+        artwork?.actionVisible = false
         isEnabled = false
+        updateSpinner()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        symbol.removeAllAnimations()
         tint.removeAllAnimations()
         glass.layer?.removeAllAnimations()
         glass.layer?.opacity = 0
         glass.releaseResources()
         if glass.frame != .zero { glass.frame = .zero }
-        symbol.sublayers = nil
-        symbol.opacity = 0
         tint.opacity = 0
-        symbol.setValue(0.76, forKeyPath: "transform.scale")
         CATransaction.commit()
     }
 }
@@ -575,12 +624,10 @@ private final class StorePoster: NSCollectionViewItem, HoverPoster {
         override var isFlipped: Bool { true }
     }
     private let artwork = LibraryArtwork(radius: 12)
-    private let placeholder = NSImageView()
     private let name = NSTextField(labelWithString: "")
     private let details = NSTextField(labelWithString: "")
     private let overlay = PosterActionButton(frame: .zero)
     private var invoke: (() -> Void)?
-    private var load: Task<Void, Never>?
 
     override func loadView() {
         view = Tile()
@@ -594,22 +641,19 @@ private final class StorePoster: NSCollectionViewItem, HoverPoster {
         overlay.artwork = artwork
         overlay.target = self
         overlay.action = #selector(performAction)
-        placeholder.image = NSImage(systemSymbolName: "gamecontroller", accessibilityDescription: nil)
-        placeholder.symbolConfiguration = .init(pointSize: 28, weight: .medium)
-        placeholder.contentTintColor = .white.withAlphaComponent(0.65)
-        placeholder.wantsLayer = true
-        placeholder.layer?.cornerRadius = 12
-        placeholder.layer?.cornerCurve = .continuous
-        placeholder.layer?.backgroundColor = NSColor(srgbRed: 0.16, green: 0.22, blue: 0.32, alpha: 1).cgColor
-        placeholder.setAccessibilityElement(false)
-        [placeholder, artwork, name, details, overlay].forEach { view.addSubview($0) }
+        [artwork, name, details, overlay].forEach { view.addSubview($0) }
+        NotificationCenter.default.addObserver(self, selector: #selector(coverChanged),
+                                               name: GlassChromeView.posterChanged, object: artwork)
+    }
+
+    @objc private func coverChanged() {
+        if overlay.isShowingOverlay { overlay.needsLayout = true }
     }
 
     override func viewDidLayout() {
         super.viewDidLayout()
         let w = view.bounds.width, h = max(0, view.bounds.height - 49)
         artwork.frame = NSRect(x: 0, y: 0, width: w, height: h)
-        placeholder.frame = artwork.frame
         overlay.frame = artwork.frame
         name.frame = NSRect(x: -1, y: h + 9, width: w + 2, height: 18)
         details.frame = NSRect(x: -1, y: h + 28, width: w + 2, height: 17)
@@ -618,7 +662,6 @@ private final class StorePoster: NSCollectionViewItem, HoverPoster {
     private var sampleKeyID: Int = 0
     func sample(in context: CGContext, at rect: NSRect, scale: CGFloat) -> Bool {
         guard rect.width > 0, rect.height > 0 else { return false }
-        let cover = artwork.isHidden ? nil : artwork.currentCGImage
         let dim: CGFloat = overlay.isShowingOverlay ? 0.32 : 0
         return PosterBackdropCache.drawTile(
             in: context,
@@ -626,8 +669,8 @@ private final class StorePoster: NSCollectionViewItem, HoverPoster {
             scale: scale,
             appearance: view.effectiveAppearance,
             cacheID: sampleKeyID > 0 ? sampleKeyID : nil,
-            cover: cover,
-            aspectFill: !artwork.isHidden && artwork.hasFullCover,
+            cover: artwork.currentCGImage,
+            aspectFill: artwork.hasFullCover,
             dimAlpha: dim,
             title: name.stringValue,
             titleBold: false,
@@ -639,17 +682,12 @@ private final class StorePoster: NSCollectionViewItem, HoverPoster {
         _ = view
         sampleKeyID = game.id ?? 0
         name.stringValue = game.name
-        updateAction(game)
-        stopLoading()
         if let id = game.id, id > 0 {
-            load = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(90))
-                guard !Task.isCancelled, let self else { return }
-                self.artwork.display(id, hero: false, header: nil)
-                self.placeholder.isHidden = true
-                self.artwork.isHidden = false
-            }
+            artwork.display(id, hero: false, header: nil)
+        } else {
+            artwork.clearCover()
         }
+        updateAction(game)
     }
 
     func updateAction(_ game: StorePosterGrid.Game) {
@@ -660,10 +698,8 @@ private final class StorePoster: NSCollectionViewItem, HoverPoster {
     }
 
     func stopLoading() {
-        load?.cancel()
-        artwork.cancel()
-        artwork.isHidden = true
-        placeholder.isHidden = false
+        overlay.cancelOperation(nil)
+        artwork.clearCover()
         overlay.releaseGlassIfHidden()
     }
 

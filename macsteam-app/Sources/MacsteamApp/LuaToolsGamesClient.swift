@@ -9,6 +9,40 @@ struct LuaToolsSteamGame: Identifiable, Sendable, Hashable {
     let image: String?
 }
 
+struct SteamCatalogPage: Sendable {
+    static let size = 50
+    let games: [LuaToolsSteamGame]
+    let consumed: Int
+    let hasMore: Bool
+
+    init(exactResults: [LuaToolsSteamGame]) {
+        games = exactResults
+        consumed = games.count
+        hasMore = false
+    }
+
+    init(data: Data) throws {
+        struct Results: Decodable {
+            struct Item: Decodable {
+                let name: String?
+                let logo: String?
+            }
+            let items: [Item]
+        }
+        let items = try JSONDecoder().decode(Results.self, from: data).items
+        // Steam's compact JSON exposes the App ID in the capsule path, not as a field.
+        games = items.compactMap { item in
+            guard let name = item.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+                  let logo = item.logo, let path = URL(string: logo)?.pathComponents,
+                  let apps = path.firstIndex(of: "apps"), path.indices.contains(apps + 1),
+                  let id = Int(path[apps + 1]), id > 0 else { return nil }
+            return LuaToolsSteamGame(id: id, name: name, image: logo)
+        }
+        consumed = items.count
+        hasMore = consumed >= Self.size
+    }
+}
+
 struct LuaToolsUsage: Sendable, Equatable {
     let used: Int
     let limit: Int
@@ -59,6 +93,28 @@ actor LuaToolsGamesClient {
     }
 
     // MARK: - Steam search
+
+    func catalogPage(query: String, offset: Int) async throws -> SteamCatalogPage {
+        if Int(query) != nil {
+            return try await SteamCatalogPage(exactResults: search(query))
+        }
+        var components = URLComponents(string: "https://store.steampowered.com/search/results/")!
+        components.queryItems = [
+            URLQueryItem(name: "json", value: "1"),
+            URLQueryItem(name: "category1", value: "998"),
+            URLQueryItem(name: "cc", value: "US"),
+            URLQueryItem(name: "l", value: "english"),
+            URLQueryItem(name: "term", value: query),
+            URLQueryItem(name: "start", value: String(offset)),
+            URLQueryItem(name: "count", value: String(SteamCatalogPage.size))
+        ]
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        let (data, response) = try await session.data(from: components.url!)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        return try SteamCatalogPage(data: data)
+    }
 
     func search(_ rawQuery: String) async throws -> [LuaToolsSteamGame] {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -2,6 +2,7 @@
 #include "Navigation.hpp"
 #include "Segment.hpp"
 #include "Contrast.hpp"
+#include "PosterAction.hpp"
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 using namespace lg;
@@ -816,6 +817,7 @@ void msWidget(MSChrome *s,MSWidget w,const char *title,CGImageRef backdrop){
         }
         if(w.kind==8){
             b.frame={cx-26,cy-26,52,52};
+            b.config.label.clear();
             b.config.glass.variant=GlassVariant::Clear;
             b.hitTest=[area=lg::Rect{w.ax,w.ay,w.aw,w.ah}](lg::Rect,Vec2 p){return area.contains(p);};
         }
@@ -830,6 +832,7 @@ void msWidget(MSChrome *s,MSWidget w,const char *title,CGImageRef backdrop){
         }else b.config.labelColor=w.primary?Vec4::hex(0xffffff):w.destructive?tc.destructiveRed:tc.textPrimary;
         b.tick(w.dt,w.reduceMotion);
         b.draw(ctx,out);
+        if(w.kind==8)macsteam::drawPosterAction(ctx,out,*title);
         if(!appButton){
             for(auto &g:out.glassMain)prism(g,w.dark,w.primary);
         }

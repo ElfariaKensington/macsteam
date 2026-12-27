@@ -36,6 +36,9 @@ final class LibraryArtwork: NSView {
         return opacity
     }
     private let placeholder = NSImageView()
+    var actionVisible = false {
+        didSet { placeholder.isHidden = actionVisible || picture.contents != nil }
+    }
     private var request: Task<Void, Never>?
     private var currentID: Int?
     private var fallback: NSImage?
@@ -83,8 +86,12 @@ final class LibraryArtwork: NSView {
                 return
             }
             picture.contents = nil
-            placeholder.isHidden = false
+            placeholder.isHidden = actionVisible
             request = Task { [weak self] in
+                // Skip transient cells during a fast scroll. Decoded covers above never wait.
+                if !hero {
+                    do { try await Task.sleep(for: .milliseconds(32)) } catch { return }
+                }
                 let image = await SteamStoreClient.shared.decodeLibraryArt(id, hero: hero)
                 guard !Task.isCancelled, let self, self.currentID == id else { return }
                 if let image {
@@ -134,11 +141,19 @@ final class LibraryArtwork: NSView {
         request?.cancel()
         currentID = nil
     }
+
+    func clearCover() {
+        cancel()
+        picture.contents = nil
+        loaded = false
+        fallback = nil
+        placeholder.isHidden = actionVisible
+    }
 }
 
 extension SteamStoreClient {
     nonisolated func decodeLibraryArt(_ id: Int, hero: Bool) async -> CGImage? {
-        let info = await resolve(appIDs: [id])[id]
+        let info = await artworkInfo(for: id)
         let file = hero ? "library_hero.jpg" : "library_600x900.jpg"
         let path = (hero ? info?.heroPath : info?.coverPath) ?? file
         let root = "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/\(id)/"
