@@ -247,8 +247,8 @@ func presentFileAccessAlert(path: String) {
 }
 
 @MainActor
-func makeScrollView(horizontalScroller: Bool = false) -> NSScrollView {
-    let scroll = NSScrollView()
+func makeScrollView(horizontalScroller: Bool = false) -> ElasticScrollView {
+    let scroll = ElasticScrollView()
     scroll.drawsBackground = false
     scroll.hasVerticalScroller = true
     scroll.hasHorizontalScroller = horizontalScroller

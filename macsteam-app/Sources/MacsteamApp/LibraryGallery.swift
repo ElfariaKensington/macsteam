@@ -1148,7 +1148,7 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
             self.grid.clearHover()
             self.all.toggle()
             self.updateHeader()
-            self.scroll.contentView.scroll(to: .zero)
+            self.scroll.scrollImmediately(to: .zero)
         }
         reload()
     }
@@ -1292,7 +1292,7 @@ final class LibraryGallery: NSView, NSCollectionViewDataSource, NSCollectionView
             updateSelectionBar()
         }
         updateHeader()
-        if search != nil { scroll.contentView.scroll(to: .zero) }
+        if search != nil { scroll.scrollImmediately(to: .zero) }
     }
 
     func animateLeadingInset(to targetWidth: CGFloat) {

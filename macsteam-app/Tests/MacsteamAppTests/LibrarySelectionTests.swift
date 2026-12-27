@@ -82,6 +82,36 @@ final class LibrarySelectionTests: XCTestCase {
         XCTAssertEqual(f.gallery.selectedGameIDs, [105, 103])
     }
 
+    func testWheelBounceAndProgrammaticScrollPreserveSelection() async throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        let f = try fixture(Array(101...160))
+        f.window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
+        f.window.order(.below, relativeTo: 0)
+        defer { f.window.orderOut(nil) }
+        let scroll = try XCTUnwrap(f.grid.enclosingScrollView as? ElasticScrollView)
+        f.gallery.selectAll(nil)
+        f.gallery.layoutSubtreeIfNeeded()
+        let selected = f.gallery.selectedGameIDs
+        XCTAssertFalse(selected.isEmpty)
+        let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+                                      wheel1: 3, wheel2: 0, wheel3: 0))
+        cg.flags = []
+        let up = try XCTUnwrap(NSEvent(cgEvent: cg))
+        f.grid.scrollWheel(with: up)
+        var lowest: CGFloat = 0
+        for _ in 0..<50 {
+            try await Task.sleep(for: .milliseconds(10))
+            lowest = min(lowest, scroll.contentView.bounds.minY)
+        }
+        XCTAssertLessThan(lowest, 0)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 0)
+        f.grid.scrollWheel(with: up)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 160))
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(scroll.contentView.bounds.minY, 160)
+        XCTAssertEqual(f.gallery.selectedGameIDs, selected)
+    }
+
     func testNarrowWindowKeepsActionsVisibleAfterScrolling() throws {
         let f = try fixture(Array(101...160))
         f.window.setContentSize(NSSize(width: 720, height: 480))

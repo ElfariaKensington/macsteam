@@ -327,8 +327,7 @@ import Combine
         }
         view.layoutSubtreeIfNeeded()
         let maxY = max(0, document.bounds.height - scroll.contentView.bounds.height)
-        scroll.contentView.scroll(to: NSPoint(x: 0, y: min(maxY, max(0, offset))))
-        scroll.reflectScrolledClipView(scroll.contentView)
+        scroll.scrollImmediately(to: NSPoint(x: 0, y: min(maxY, max(0, offset))))
         if view.window?.isKeyWindow == true {
             let controls = documentControls(column)
             let target = controls.first(where: { $0.identifier == oldControl && oldControl != nil })

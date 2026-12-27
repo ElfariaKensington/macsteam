@@ -7,6 +7,7 @@ Tests/**
 !Tests/MacsteamAppTests/
 !Tests/MacsteamAppTests/AchievementProgressTests.swift
 !Tests/MacsteamAppTests/BulkImportTests.swift
+!Tests/MacsteamAppTests/ElasticScrollTests.swift
 !Tests/MacsteamAppTests/LibrarySelectionTests.swift
 !Tests/MacsteamAppTests/CloudSavesTests.swift
 !Tests/MacsteamAppTests/SteamUIWebPatchTests.swift

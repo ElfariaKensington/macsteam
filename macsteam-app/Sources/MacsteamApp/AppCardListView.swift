@@ -81,13 +81,9 @@ final class AppCardListView: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         self.store = store
         self.rowHeight = Self.loadRowHeight()
 
-        let scroll = NSScrollView()
+        let scroll = makeScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = true
         scroll.automaticallyAdjustsContentInsets = false
-        scroll.autohidesScrollers = true
-        scroll.borderType = .noBorder
-        scroll.drawsBackground = false
 
         outline.headerView = nil
         outline.rowHeight = rowHeight

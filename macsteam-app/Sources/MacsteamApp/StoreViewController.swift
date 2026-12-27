@@ -146,7 +146,7 @@ struct StoreCatalog<Item: Identifiable> {
 }
 
 // Catalogs page independently. Only materialize a poster and its action for visible games.
-final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDelegate {
+final class StorePosterGrid: ElasticScrollView, NSCollectionViewDataSource, NSCollectionViewDelegate {
     struct Game {
         let id: Int?
         let name: String
@@ -211,7 +211,7 @@ final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollect
             self.collection.clearHover()
             self.all.toggle()
             self.updateHeader()
-            self.contentView.scroll(to: .zero)
+            self.scrollImmediately(to: .zero)
         }
         header.onStep = { [weak self] delta in
             guard let self, self.bannerCount > 0 else { return }
@@ -253,7 +253,7 @@ final class StorePosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollect
         collection.clearHover()
         searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         featuredIndex = 0
-        contentView.scroll(to: .zero)
+        scrollImmediately(to: .zero)
         updateHeader()
     }
 
