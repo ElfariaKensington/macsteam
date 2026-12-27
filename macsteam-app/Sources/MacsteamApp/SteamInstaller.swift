@@ -15,6 +15,23 @@ enum SteamInstaller {
 
     // MARK: - Status
 
+    static func isDeployed(_ status: Status) -> Bool {
+        switch status {
+        case .installed, .outdated: return true
+        default: return false
+        }
+    }
+
+    static func installTitle(status: Status, change: MacCrab.Change?) -> String {
+        if status == .steamMissing { return "Install" }
+        if let change { return change.rawValue }
+        switch status {
+        case .installed: return "Reinstall"
+        case .outdated: return "Update"
+        default: return "Install"
+        }
+    }
+
     static func status() -> Status {
         let fm = FileManager.default
         guard fm.fileExists(atPath: Paths.steamApp.path) else { return .steamMissing }
@@ -48,9 +65,9 @@ enum SteamInstaller {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func updateBlockEnabled() -> Bool {
-        FileManager.default.fileExists(atPath: Paths.steamCfgRoot.path)
-    }
+    static let updateBlock = SteamUpdateBlock(files: [Paths.steamCfgRoot, Paths.steamCfgInner])
+
+    static func updateBlockEnabled() -> Bool { updateBlock.enabled }
 
     // MARK: - Install
 
@@ -64,7 +81,10 @@ enum SteamInstaller {
         }
         try ensureModifiable()
 
+        try MacCrab.validateTarget()
         Subprocess.killSteam()
+        try MacCrab.verifyClient()
+        try enableUpdateBlock()
 
         do {
             if fm.fileExists(atPath: Paths.steamAppInjectedDylib.path) {
@@ -91,7 +111,6 @@ enum SteamInstaller {
         try adhocSign(Paths.steamAppExecutable)
         try adhocSign(Paths.steamApp)
 
-        try writeUpdateBlock()
         try? HubcapStoreBridge.enableCEFDebugging(in: Paths.innerClientMacOS)
         if let executable = Bundle.main.executableURL {
             try? Paths.ensureDir(Paths.configDir)
@@ -104,30 +123,8 @@ enum SteamInstaller {
 
     // MARK: - Update block (steam.cfg)
 
-    static func writeUpdateBlock() throws {
-        let body = "BootStrapperInhibitUpdateOnLaunch=enable\n"
-        for url in [Paths.steamCfgRoot, Paths.steamCfgInner] {
-            do {
-                try Paths.ensureDir(url.deletingLastPathComponent())
-                try body.write(to: url, atomically: true, encoding: .utf8)
-            } catch {
-                if url == Paths.steamCfgRoot {
-                    throw StepFailure(step: "Write steam.cfg", detail: error.localizedDescription)
-                }
-            }
-        }
-    }
-
-    static func enableUpdateBlock() throws {
-        try writeUpdateBlock()
-    }
-
-    static func disableUpdateBlock() throws {
-        let fm = FileManager.default
-        for url in [Paths.steamCfgRoot, Paths.steamCfgInner] where fm.fileExists(atPath: url.path) {
-            try fm.removeItem(at: url)
-        }
-    }
+    static func enableUpdateBlock() throws { try updateBlock.setEnabled(true) }
+    static func disableUpdateBlock() throws { try updateBlock.setEnabled(false) }
 
     // MARK: - LSEnvironment read
 
@@ -220,6 +217,95 @@ enum SteamInstaller {
             throw PermissionDenied()
         } catch {
             throw StepFailure(step: "Check Steam.app access", detail: error.localizedDescription)
+        }
+    }
+}
+
+// Steam reads two config locations. Change just the launch-update setting,
+// and restore the original files if either write or the forced update fails.
+struct SteamUpdateBlock: Sendable {
+    let files: [URL]
+    private let key = "BootStrapperInhibitUpdateOnLaunch"
+
+    private func value(_ line: Substring) -> String? {
+        let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              parts[0].trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(key) == .orderedSame
+        else { return nil }
+        return parts[1].trimmingCharacters(in: .whitespaces).lowercased()
+    }
+
+    var enabled: Bool {
+        files.allSatisfy { url in
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return false }
+            let values = text.split(whereSeparator: \.isNewline).compactMap(value)
+            return !values.isEmpty && values.allSatisfy { $0 == "enable" }
+        }
+    }
+
+    private func read(_ url: URL) throws -> String? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    private func write(_ content: String?, to url: URL) throws {
+        if let content {
+            try Paths.ensureDir(url.deletingLastPathComponent())
+            try content.write(to: url, atomically: true, encoding: .utf8)
+        } else if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func edit(_ text: String?, enabled: Bool) -> String? {
+        var result = ""
+        let input = text ?? ""
+        input.enumerateSubstrings(in: input.startIndex..., options: .byLines) { _, range, full, _ in
+            if value(input[range]) == nil { result += input[full] }
+        }
+        if enabled {
+            let newline = input.contains("\r\n") ? "\r\n" : "\n"
+            if let last = result.last, !last.isNewline { result += newline }
+            result += "\(key)=enable\(newline)"
+        }
+        return result.isEmpty && text != "" ? nil : result
+    }
+
+    func setEnabled(_ enabled: Bool) throws {
+        try apply(enabled)
+    }
+
+    func duringClientChange(_ change: () throws -> Void) throws {
+        try apply(true, suspend: true, change: change)
+    }
+
+    private func apply(_ enabled: Bool, suspend: Bool = false, change: () throws -> Void = {}) throws {
+        let originals = try files.map { ($0, try read($0)) }
+        func update(_ block: Bool) throws {
+            for url in files {
+                let current = try read(url)
+                let next = edit(current, enabled: block)
+                if next != current { try write(next, to: url) }
+            }
+        }
+        do {
+            if suspend {
+                try update(false)
+                try change()
+            }
+            try update(enabled)
+        } catch {
+            var failures: [String] = []
+            for (url, text) in originals {
+                do {
+                    if try read(url) != text { try write(text, to: url) }
+                } catch { failures.append(error.localizedDescription) }
+            }
+            if !failures.isEmpty {
+                throw StepFailure(step: "Restore steam.cfg",
+                                  detail: "\(error.localizedDescription) \(failures.joined(separator: " "))")
+            }
+            throw error
         }
     }
 }

@@ -9,6 +9,7 @@ Tests/**
 !Tests/MacsteamAppTests/BulkImportTests.swift
 !Tests/MacsteamAppTests/CloudSavesTests.swift
 !Tests/MacsteamAppTests/SteamUIWebPatchTests.swift
+!Tests/MacsteamAppTests/SteamBuildTests.swift
 *.xcworkspace/
 xcuserdata/
 **/xcuserdata/

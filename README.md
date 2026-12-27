@@ -64,7 +64,22 @@ Download the latest release from the [Releases page](https://github.com/crghoffi
 
 Unzip it. Move macSteam Config to Applications. 
 
-Go to Install, hit Install, let macSteam deploy. You will get a TCC prompt to allow macSteam to modify other applications, allow it.
+Open the **Steam** page. The installation button says **Update** for an older Steam
+client and **Downgrade** for a newer one. Both install the same Valve build
+selected for the bundled signatures. **Restore** appears when the build or
+installation record cannot be verified. If the build already matches, use
+**Install**, **Update** or **Reinstall** to deploy the integration.
+
+Installation blocks automatic Steam client updates on launch, including
+security fixes. **Allow Updates** turns them back on. If Steam starts with an
+unrecognized build or without a matching signature profile, macSteam stays
+inactive and shows a macOS alert. Quit Steam, open macSteam Config and follow
+the action on the **Steam** page. If verification keeps failing, opt out of the
+Steam beta and use **Repair** before installing again.
+
+When adding a new target build, update the signed Valve manifest, version and
+uncompressed client SHA-256 in `PinnedManifest.swift` together with the matching
+profile under `signatures/macos.arm64`. Run `make test` before packaging.
 
 ## Building from source
 

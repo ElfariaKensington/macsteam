@@ -23,6 +23,7 @@ DOBBY_LIBS := $(DOBBY_DIR)/libdobby.a \
               $(DOBBY_DIR)/external/logging/liblogging.a
 
 SRCS := src/core/loader.c \
+        src/core/steam_build.c \
         src/core/ctx.c \
         src/core/bkv.c \
         src/core/macho.c \
@@ -196,7 +197,15 @@ $(OUT_DIR)/tests/license_probe: tests/license_probe.c src/feats/license.c src/fe
 	@mkdir -p $(dir $@)
 	$(CC) -std=c17 -Wall -Wextra -Isrc -o $@ tests/license_probe.c src/feats/license.c
 
-test: test-package test-ticket test-onlinefix test-manifest test-license test-achievements test-schema-owners test-steamui test-live-refresh
+.PHONY: test-steam-build
+test-steam-build: $(OUT_DIR)/tests/steam_build
+	@$(OUT_DIR)/tests/steam_build
+
+$(OUT_DIR)/tests/steam_build: scripts/tests/steam_build.c src/core/steam_build.c src/core/steam_build.h src/resolver/sigdb.c src/resolver/sigdb.h src/util/file.c src/util/log.c vendor/cJSON.c
+	@mkdir -p $(dir $@)
+	$(CC) -std=c17 -Wall -Wextra -Isrc -o $@ $(filter %.c,$^)
+
+test: test-steam-build test-package test-ticket test-onlinefix test-manifest test-license test-achievements test-schema-owners test-steamui test-live-refresh
 	@if [ ! -d macsteam-app/Tests ]; then echo "==> No existing app tests, skipping app test suite."; exit 0; fi; \
 	 if [ -f "$(PROBE_SRC)" ]; then $(MAKE) $(PROBE_BIN); fi; \
 	 if [ -f "$(STATS_PROBE_SRC)" ]; then $(MAKE) $(STATS_PROBE_BIN) && echo "==> Running C stats-resolver probe..." && $(STATS_PROBE_BIN); fi; \

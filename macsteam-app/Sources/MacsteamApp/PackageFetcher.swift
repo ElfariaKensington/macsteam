@@ -12,10 +12,9 @@ enum PackageFetcher {
         let size: Int64
     }
 
-    static func stageFromValve(progress: (@Sendable (String) -> Void)? = nil) throws {
+    static func stageFromValve(into stage: URL, cache: URL = Paths.packageDir,
+                               progress: (@Sendable (String) -> Void)? = nil) throws {
         let fm = FileManager.default
-        try Paths.ensureDir(Paths.packageDir)
-        try writePinnedManifest(fm: fm)
         let text = PinnedManifest.text
 
         let components = parse(text)
@@ -24,7 +23,24 @@ enum PackageFetcher {
                           detail: "The client manifest listed no component files.")
         }
 
-        let needed = components.filter { !fileValid($0, in: Paths.packageDir, fm: fm) }
+        // Only serve the signed manifest and its verified components. Never
+        // replace the installed .manifest files or remove Steam's cache entries.
+        for name in MacCrab.manifestNames {
+            let endpoint = String(name.dropLast(".manifest".count))
+            try Data(text.utf8).write(to: stage.appendingPathComponent(endpoint), options: .atomic)
+        }
+        var needed: [Component] = []
+        for component in components {
+            let source = cache.appendingPathComponent(component.name)
+            let dest = stage.appendingPathComponent(component.name)
+            if (try? source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+               (try? fm.copyItem(at: source, to: dest)) != nil,
+               fileValid(component, in: stage, fm: fm) {
+                continue
+            }
+            if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+            needed.append(component)
+        }
         if needed.isEmpty {
             progress?("Client files already staged")
             return
@@ -32,32 +48,13 @@ enum PackageFetcher {
 
         let totalMB = needed.reduce(Int64(0)) { $0 + $1.size } / 1_000_000
         progress?("Downloading \(needed.count) client files from Valve (\(totalMB) MB)")
-        try download(needed, into: Paths.packageDir, progress: progress)
+        try download(needed, into: stage, progress: progress)
     }
 
     // MARK: - Manifest
 
-    /// Replace the on-disk client manifest with the pinned build's, so the local
-    /// package server offers (and Steam installs) that build instead of the live one.
-    private static func writePinnedManifest(fm: FileManager) throws {
-        let data = Data(PinnedManifest.text.utf8)
-        for name in ["steam_client_signed-2_osx.manifest", "steam_client_signed_osx.manifest"] {
-            try? fm.removeItem(at: Paths.packageDir.appendingPathComponent(name))
-        }
-        // The .manifest name is what's read back for version detection;
-        // the bare name is what Steam requests from -overridepackageurl.
-        for name in ["steam_client_osx.manifest", "steam_client_osx"] {
-            do {
-                try data.write(to: Paths.packageDir.appendingPathComponent(name), options: .atomic)
-            } catch {
-                throw StepFailure(step: "Write manifest", detail: error.localizedDescription)
-            }
-        }
-    }
-
     private static func parse(_ text: String) -> [Component] {
         var out: [Component] = []
-        var depth = 0
         var blockName = ""             // header seen just before the current "{"
         var nameStack: [String] = []   // block name per open brace
 
@@ -79,7 +76,6 @@ enum PackageFetcher {
         for raw in text.split(separator: "\n") {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line == "{" {
-                depth += 1
                 nameStack.append(blockName)
                 reset()
                 continue
@@ -87,7 +83,6 @@ enum PackageFetcher {
             if line == "}" {
                 let name = nameStack.popLast() ?? ""
                 flush(name)
-                depth -= 1
                 continue
             }
             if let (key, value) = keyValue(line) {

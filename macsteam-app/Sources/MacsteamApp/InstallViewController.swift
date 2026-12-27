@@ -25,16 +25,16 @@ final class SteamViewController: NSViewController {
         repairButton = makeButton(title: "Repair…", target: self, action: #selector(doRepair))
         pane.addHeader(openButton: openButton)
         pane.addGroup("Installation", rows: [
-            SettingRow(title: "Steam integration", subtitle: "Install the macSteam component in Steam.",
+            SettingRow(title: "Steam integration", subtitle: "Install macSteam on Steam build \(MacCrab.supportedVersion).",
                        control: installButton),
-            SettingRow(title: "Steam client updates", subtitle: "Updates can affect compatibility.",
+            SettingRow(title: "Steam client updates", subtitle: "Installation blocks automatic client updates, including security fixes.",
                        control: updateBlockButton)
         ])
         pane.addGroup("Recovery", rows: [
             SettingRow(title: "Remove macSteam", subtitle: "Replace Steam with a clean copy from Valve.",
                        control: uninstallButton),
             SettingRow(title: "Repair Steam",
-                       subtitle: "Remove macSteam and reinstall the latest Steam client. This can take a few minutes.",
+                       subtitle: "Remove macSteam and restore Steam build \(MacCrab.supportedVersion).",
                        control: repairButton)
         ])
         view = pane.scroll
@@ -54,40 +54,23 @@ final class SteamViewController: NSViewController {
         let hasPayload = (bundledDylib != nil)
         let blockOn = SteamInstaller.updateBlockEnabled()
 
-        let summary = summarize(status: status, blockOn: blockOn)
+        let current = MacCrab.detectedVersion()
+        let change = MacCrab.requiredChange(for: current)
+        let summary = summarize(status: status, blockOn: blockOn, current: current, change: change)
         presentStatus(summary.headline, detail: summary.detail, tone: summary.tone)
-        pane.build.stringValue = currentBuildLine()
-        pane.build.isHidden = pane.build.stringValue.isEmpty
-        repairButton.isEnabled = MacCrab.status() != .steamMissing
+        pane.build.stringValue = "Current Steam Build: \(current.map(String.init) ?? "unknown")"
+        pane.build.isHidden = status == .steamMissing
+        repairButton.isEnabled = status != .steamMissing
+        openButton.isEnabled = status != .steamMissing
 
+        installButton.title = SteamInstaller.installTitle(status: status, change: change)
         switch status {
-        case .installed:
-            installButton.title = "Reinstall"
-            uninstallButton.isEnabled = true
-            openButton.isEnabled = true
-        case .outdated:
-            installButton.title = "Update"
-            uninstallButton.isEnabled = true
-            openButton.isEnabled = true
-        case .notInstalled:
-            installButton.title = "Install"
-            uninstallButton.isEnabled = false
-            openButton.isEnabled = true
-        case .foreign:
-            installButton.title = "Install"
-            uninstallButton.isEnabled = true
-            openButton.isEnabled = true
-        case .steamMissing:
-            installButton.title = "Install"
-            uninstallButton.isEnabled = false
-            openButton.isEnabled = false
+        case .installed, .outdated, .foreign: uninstallButton.isEnabled = true
+        default: uninstallButton.isEnabled = false
         }
 
         updateBlockButton.title = blockOn ? "Allow Updates" : "Block Updates"
-        switch status {
-        case .installed, .outdated: updateBlockButton.isEnabled = true
-        default: updateBlockButton.isEnabled = false
-        }
+        updateBlockButton.isEnabled = status != .steamMissing && (blockOn || SteamInstaller.isDeployed(status))
 
         installButton.isEnabled = hasPayload && status != .steamMissing
     }
@@ -98,7 +81,12 @@ final class SteamViewController: NSViewController {
         let detail: String
     }
 
-    private func summarize(status: SteamInstaller.Status, blockOn: Bool) -> Summary {
+    private func summarize(status: SteamInstaller.Status, blockOn: Bool, current: UInt64?, change: MacCrab.Change?) -> Summary {
+        if status != .steamMissing, let change {
+            let headline = current == nil ? "Steam build unknown" : "\(change.rawValue) Steam to continue"
+            return Summary(tone: .warn, headline: headline,
+                           detail: "Choose \(change.rawValue) to install Steam \(MacCrab.supportedVersion) and macSteam, then block automatic client updates.")
+        }
         switch status {
         case .steamMissing:
             return Summary(tone: .bad, headline: "Steam not found",
@@ -107,7 +95,7 @@ final class SteamViewController: NSViewController {
             return blockOn
                 ? Summary(tone: .ok, headline: "Installed", detail: "")
                 : Summary(tone: .warn, headline: "Installed, updates allowed",
-                          detail: "Steam can update its client. A future update will break macSteam until macSteam is updated to match.")
+                          detail: "Steam can update its client. macSteam will stay inactive on builds without matching signatures.")
         case .outdated(let bundled, let deployed):
             return Summary(tone: .warn, headline: "Steam integration update available",
                            detail: "Click Update to upgrade the integration in Steam from v\(deployed) to v\(bundled).")
@@ -117,63 +105,33 @@ final class SteamViewController: NSViewController {
         }
     }
 
-    private func buildIsOlder(_ lhs: String, than rhs: String) -> Bool {
-        guard let l = Int(lhs), let r = Int(rhs) else { return false }
-        return l < r
-    }
-
     // MARK: - Actions
 
     @objc private func doInstall() {
         guard let dylib = bundledDylib else { return }
-
-        switch MacCrab.status() {
-        case .unsupported(let version):
-            promptVersionFix(currentBuild: version, dylib: dylib)
-        default:
-            runInstall(dylib: dylib, pinFirst: false)
+        let current = MacCrab.detectedVersion()
+        let change = MacCrab.requiredChange(for: current)
+        if let change {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "\(change.rawValue) Steam to build \(MacCrab.supportedVersion)?"
+            let reason = current.map { "Your current Steam build is \($0)." }
+                ?? "The installed Steam build could not be identified."
+            alert.informativeText = "\(reason) macSteam will close Steam, install the supported build from Valve and block automatic client updates, including security fixes. You can allow updates again on this page."
+            alert.addButton(withTitle: "\(change.rawValue) and Install")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
-    }
 
-    private func promptVersionFix(currentBuild: String, dylib: URL) {
-        let tooOld = buildIsOlder(currentBuild, than: MacCrab.supportedVersion)
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        if tooOld {
-            alert.messageText = "Steam version is older than the supported version"
-            alert.informativeText = "Your Steam client is on a build of Steam that is older "
-                + "than the build that macSteam supports. This installer can upgrade you to the "
-                + "latest supported version of Steam, or you can install on your current "
-                + "build\u{2026}at your own risk."
-            alert.addButton(withTitle: "Update and Install")
-        } else {
-            alert.messageText = "Steam version is newer than the supported version!"
-            alert.informativeText = "Your Steam client is on a build of Steam that is newer "
-                + "than the build that macSteam supports! This installer can downgrade you to "
-                + "the latest supported version of Steam, or you can install anyway on your "
-                + "current build\u{2026}at your own risk."
-            alert.addButton(withTitle: "Downgrade and Install")
-        }
-        alert.addButton(withTitle: "Install Anyway")
-        alert.addButton(withTitle: "Cancel")
-
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:  runInstall(dylib: dylib, pinFirst: true)
-        case .alertSecondButtonReturn: runInstall(dylib: dylib, pinFirst: false)
-        default: return
-        }
-    }
-
-    private func runInstall(dylib: URL, pinFirst: Bool) {
         runBusy(verb: "Installing") { progress in
-            switch SteamInstaller.status() {
-            case .installed, .outdated:
-                try SteamInstaller.install(sourceDylib: dylib)
-            default:
+            try MacCrab.validateTarget()
+            if !SteamInstaller.isDeployed(SteamInstaller.status()) {
                 try MacCrab.ensurePristineBundle(progress: progress)
-                if pinFirst { try MacCrab.pinToSupported(progress: progress) }
-                try SteamInstaller.install(sourceDylib: dylib)
             }
+            if change != nil {
+                try MacCrab.pinToSupported(progress: progress)
+            }
+            try SteamInstaller.install(sourceDylib: dylib)
         }
     }
 
@@ -196,9 +154,8 @@ final class SteamViewController: NSViewController {
         }
         let alert = NSAlert()
         alert.messageText = "Allow Steam to update?"
-        alert.informativeText = "macSteam blocks the Steam client from updating the client "
-            + "itself. If you disable this behavior, a future Steam update will break macSteam "
-            + "until macSteam is updated to match. You have been warned."
+        alert.informativeText = "Steam will receive client updates and security fixes again. "
+            + "If a new build has no matching signatures, macSteam will stay inactive."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Continue")
         alert.addButton(withTitle: "Cancel")

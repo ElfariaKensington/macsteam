@@ -4,6 +4,7 @@
 #include "../util/file.h"
 #include "../../vendor/cJSON.h"
 
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -16,7 +17,7 @@ static cJSON *parse_sigdb_json(const char *path) {
     if (!buf) { free(raw); return NULL; }
     buf[len] = '\0';
 
-    cJSON *root = cJSON_Parse(buf);
+    cJSON *root = cJSON_ParseWithOpts(buf, NULL, 1);
     free(buf);
     return root;
 }
@@ -31,9 +32,15 @@ static uintptr_t parse_hex_addr(const char *s) {
 static uint64_t read_build_id(cJSON *obj, const char *key) {
     cJSON *j = cJSON_GetObjectItem(obj, key);
     if (!j) return 0;
-    if (cJSON_IsString(j) && j->valuestring)
-        return strtoull(j->valuestring, NULL, 10);
-    if (cJSON_IsNumber(j))
+    if (cJSON_IsString(j) && j->valuestring) {
+        const char *s = j->valuestring;
+        if (*s < '1' || *s > '9' || s[strspn(s, "0123456789")]) return 0;
+        errno = 0;
+        uint64_t value = strtoull(s, NULL, 10);
+        return errno ? 0 : value;
+    }
+    if (cJSON_IsNumber(j) && j->valuedouble > 0 && j->valuedouble < 9007199254740992.0 &&
+        (uint64_t)j->valuedouble == j->valuedouble)
         return (uint64_t)j->valuedouble;
     return 0;
 }
@@ -81,8 +88,14 @@ int sx_sigdb_load(const char *path, sx_sigdb_t *out) {
     cJSON *root = parse_sigdb_json(path);
     if (!root) { SX_ERR("sigdb: cannot read or parse '%s'", path); return -1; }
 
-    cJSON *j;
+    const char *arch = cJSON_GetStringValue(cJSON_GetObjectItem(root, "arch"));
+    const char *platform = cJSON_GetStringValue(cJSON_GetObjectItem(root, "platform"));
+    if (!arch || strcmp(arch, "arm64") || !platform || strcmp(platform, "macos")) {
+        cJSON_Delete(root);
+        return -1;
+    }
 
+    cJSON *j;
     if ((j = cJSON_GetObjectItem(root, "schema_version")))
         out->schema_version = j->valueint;
     if ((j = cJSON_GetObjectItem(root, "profile_version")))

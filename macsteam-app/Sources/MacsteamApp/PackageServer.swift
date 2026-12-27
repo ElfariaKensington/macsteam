@@ -1,23 +1,21 @@
-// Local package server for client downgrade
+// Local package server for client updates and downgrades
 import Foundation
 import Network
 
 final class PackageServer {
 
     private let root: URL
-    private let port: NWEndpoint.Port
+    private(set) var url = ""
     private let queue = DispatchQueue(label: "com.macsteam.packageserver")
     private var listener: NWListener?
 
-    init(root: URL, port: UInt16 = 1666) {
+    init(root: URL) {
         self.root = root
-        self.port = NWEndpoint.Port(rawValue: port)!
     }
 
     func start() throws {
         let params = NWParameters.tcp
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: port)
-        params.allowLocalEndpointReuse = true
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
 
         let listener: NWListener
         do {
@@ -52,12 +50,13 @@ final class PackageServer {
         if ready.wait(timeout: .now() + 5) == .timedOut {
             stop()
             throw StepFailure(step: "Start package server",
-                              detail: "timed out waiting for port \(port.rawValue)")
+                              detail: "timed out waiting for the local package server")
         }
-        if let e = box.error {
+        guard let port = listener.port, box.error == nil else {
             stop()
-            throw StepFailure(step: "Start package server", detail: e)
+            throw StepFailure(step: "Start package server", detail: box.error ?? "No local port available.")
         }
+        url = "http://127.0.0.1:\(port.rawValue)"
     }
 
     func stop() {
@@ -127,7 +126,7 @@ final class PackageServer {
         guard target.hasPrefix("/") else { return nil }
         let name = String(target.dropFirst()).removingPercentEncoding ?? String(target.dropFirst())
 
-        guard !name.isEmpty, !name.contains("/"), name != "..", name != "." else { return nil }
+        guard !name.isEmpty, !name.contains("/"), !name.contains("\0"), name != "..", name != "." else { return nil }
 
         let candidate = root.appendingPathComponent(name)
         var isDir: ObjCBool = false

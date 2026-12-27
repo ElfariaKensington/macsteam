@@ -2,25 +2,13 @@
 import AppKit
 
 extension SteamViewController {
-    func currentBuildLine() -> String {
-        switch MacCrab.status() {
-        case .supported, .unsupported:
-            if let v = MacCrab.detectedVersion() { return "Current Steam Build: \(v)" }
-            return "Current Steam Build: unknown"
-        case .unknown:
-            return "Current Steam Build: unreadable"
-        case .steamMissing:
-            return ""
-        }
-    }
-
     // MARK: - Actions
 
     @objc func doRepair() {
         let alert = NSAlert()
-        alert.messageText = "Reinstall Steam at the latest build?"
+        alert.messageText = "Restore Steam build \(MacCrab.supportedVersion)?"
         alert.informativeText = "This will remove macSteam and download a clean copy of Steam. "
-            + "This can take a few minutes."
+            + "Automatic Steam client updates will be blocked. You can allow them again on this page."
         alert.alertStyle = .informational
         alert.addButton(withTitle: "Repair")
         alert.addButton(withTitle: "Cancel")
