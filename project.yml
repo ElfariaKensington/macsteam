@@ -40,8 +40,8 @@ targets:
         CFBundleExecutable: MacsteamApp
         CFBundleIconFile: AppIcon
         CFBundlePackageType: APPL
-        CFBundleShortVersionString: "0.8.3.16"
-        CFBundleVersion: "28"
+        CFBundleShortVersionString: "0.8.3.17"
+        CFBundleVersion: "29"
         LSMinimumSystemVersion: "13.0"
         LSApplicationCategoryType: public.app-category.utilities
         NSHumanReadableCopyright: "© 2026 Selectively11"
@@ -65,8 +65,8 @@ targets:
         PRODUCT_MODULE_NAME: MacsteamApp
         EXECUTABLE_NAME: MacsteamApp
         GENERATE_INFOPLIST_FILE: NO
-        MARKETING_VERSION: "0.8.3.16"
-        CURRENT_PROJECT_VERSION: "28"
+        MARKETING_VERSION: "0.8.3.17"
+        CURRENT_PROJECT_VERSION: "29"
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
     postCompileScripts:
       - name: "Embed payload, signatures, and icon"
