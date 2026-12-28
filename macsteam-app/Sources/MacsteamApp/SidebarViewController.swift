@@ -87,7 +87,8 @@ final class GlassChromeView: NSView {
         let center = NotificationCenter.default
         for name in [NSWindow.didResignKeyNotification, NSWindow.didBecomeKeyNotification,
                      NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
-                     NSView.boundsDidChangeNotification, Self.artChanged, Self.posterChanged] {
+                     NSView.boundsDidChangeNotification, NSColor.systemColorsDidChangeNotification,
+                     Self.artChanged, Self.posterChanged] {
             center.addObserver(self, selector: #selector(changed), name: name, object: nil)
         }
     }
@@ -117,6 +118,7 @@ final class GlassChromeView: NSView {
             syncNow = true
         } else if let target = note.object as? NSWindow, target === window {
             if !window.isKeyWindow { cancelOperation(nil) }
+        } else if note.name == NSColor.systemColorsDidChangeNotification {
         } else { return }
         dirtyBackdrop = true
         if syncNow {
@@ -494,7 +496,10 @@ final class GlassChromeView: NSView {
         let fraction = Self.providerProgress(elapsed: now - transitionTime, reduceMotion: reduce)
         reveal = revealStart + ((store ? 1 : 0) - revealStart) * fraction
         positionControls()
-        let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue
+        var accent = NSColor.systemBlue
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue
+        }
         metrics.accentR = Float(accent.redComponent)
         metrics.accentG = Float(accent.greenComponent)
         metrics.accentB = Float(accent.blueComponent)

@@ -556,6 +556,7 @@ void msWidget(MSChrome *s,MSWidget w,const char *title,CGImageRef backdrop){
     auto tc=themeFor(ctx);
     tc.accentBlue={w.red,w.green,w.blue,1};
     s->style.theme.accentColor=tc.accentBlue;
+    s->style.theme.trackOn=tc.accentBlue;
     float cx=w.w/2,cy=w.h/2;
     auto box=out.popupFrame.inset(1,1);
     if(w.aw>0 && w.kind!=8)box=lg::Rect{w.ax,w.ay,w.aw,w.ah};
@@ -762,6 +763,7 @@ void msWidget(MSChrome *s,MSWidget w,const char *title,CGImageRef backdrop){
         b.config.padX=12;
         b.config.glass=GlassStyleOverride{};
         b.config.glass.variant=w.primary?GlassVariant::Tinted:GlassVariant::ControlPill;
+        if(w.primary)b.config.glass.tintColor=Vec4{tc.accentBlue.x,tc.accentBlue.y,tc.accentBlue.z,w.enabled?.80f:.44f};
         b.emphasized=w.primary;
         b.nativeGlassCapsule=false;
         if(w.kind==8){

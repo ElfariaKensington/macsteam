@@ -572,10 +572,17 @@ final class GlassSurface: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSColor.systemColorsDidChangeNotification, object: nil)
         if window == nil {
             releaseResources()
             return
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(systemColorsChanged),
+                                               name: NSColor.systemColorsDidChangeNotification, object: nil)
+        last = nil
+        paint()
+    }
+    @objc private func systemColorsChanged() {
         last = nil
         paint()
     }
@@ -584,7 +591,10 @@ final class GlassSurface: NSView {
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); paint() }
     func paint() {
         guard !frozen, let window, !isHiddenOrHasHiddenAncestor, bounds.width > 1, bounds.height > 1 else { return }
-        let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue
+        var accent = NSColor.systemBlue
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue
+        }
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua,.aqua]) == .darkAqua
         var state = MSWidget()
         state.w = Float(bounds.width)
