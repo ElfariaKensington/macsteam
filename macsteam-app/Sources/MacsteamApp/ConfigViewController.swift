@@ -406,6 +406,21 @@ final class ConfigViewController: NSViewController {
 
 }
 
+private final class CenteredSecureTextFieldCell: NSSecureTextFieldCell {
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        let base = super.drawingRect(forBounds: rect)
+        let lineHeight: CGFloat
+        if let font {
+            lineHeight = ceil(font.ascender - font.descender + font.leading)
+        } else {
+            lineHeight = 17
+        }
+        let delta = floor((base.height - lineHeight) / 2)
+        guard delta > 0 else { return base }
+        return NSRect(x: base.minX, y: base.minY + delta, width: base.width, height: base.height - delta)
+    }
+}
+
 @MainActor
 private final class HubcapSettingsDialogController: NSObject {
     enum Result {
@@ -461,6 +476,11 @@ private final class HubcapSettingsDialogController: NSObject {
         let inputHeader = NSStackView(views: [label, NSView(), link])
         inputHeader.alignment = .centerY
 
+        keyField.cell = CenteredSecureTextFieldCell()
+        keyField.isEditable = true
+        keyField.isSelectable = true
+        keyField.isBezeled = true
+        keyField.drawsBackground = true
         keyField.usesSingleLineMode = true
         keyField.maximumNumberOfLines = 1
         keyField.lineBreakMode = .byClipping
