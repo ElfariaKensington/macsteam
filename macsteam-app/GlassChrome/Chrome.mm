@@ -55,6 +55,29 @@ static Image image(CGImageRef source) {
     return Image::fromPixels(int(w),int(h),pixels,PixelFormat::PremultipliedRGBA8);
 }
 
+// LiquidGlassCPP Optics lab, preset 2 (Prismatic Crystal).
+// Keep each control's own bevel and specular rim. Scale only the optics,
+// using pure white tint instead of gray so buttons stay crystal clear.
+static void prism(GlassCmdGPU &g,bool dark,bool tinted=false){
+    if(!g.shapeCount || g.refractionHeight<=0)return;
+    const float size=std::min(g.shapes[0].hx,g.shapes[0].hy);
+    const float bevel=4+.78f*36;
+    const float fit=std::min(1.f,.84f*size/bevel);
+    g.refractionAmount=.86f*64*fit;
+    g.blurMix=.03f;
+    g.dispersion=.92f*4.5f*fit;
+    g.saturation=.5f+.56f*1.7f;
+    g.faceWhite=1.f;
+    g.maxLuma=1.f;
+    g.bleedAmount=-1.f;
+    g.faceBlack=.03f*.26f;
+    g.rimHighlightAmount=dark?.14f:.36f;
+    if(!tinted)g.fillColor=Vec4::rgba(1.f,1.f,1.f,dark?.05f*.65f:.08f);
+    g.shadowAlpha=0;
+    g.shadowBlur=0;
+    g.shadowOffsetY=0;
+}
+
 struct WindowChrome {
     Navigation nav;
     Image toolbarStrip, icon;
@@ -116,11 +139,10 @@ static float currentDisplayHeadroom() {
 }
 
 MSChrome *msCreate(void *layer){
-    lg::setDefaultMaterialStyle(lg::MaterialStyle::Vibrant);
     auto state=std::make_unique<MSChrome>();
     if (!state->renderer.init(layer,2)) return nullptr;
+    state->renderer.setDarkBevel(1.6f,.03f,.03f);
     state->layer=layer;
-    state->ctx.materialStyle=lg::MaterialStyle::Vibrant;
     state->ctx.displayHeadroom=currentDisplayHeadroom();
     state->ctx.custom=&state->style;
     state->ctx.showButtonFocusRings=false;
@@ -335,7 +357,7 @@ void msDraw(MSChrome *s,MSLayout l,CGContextRef art,CGImageRef icon,const char *
         b.config.fontWeight=FontWeight::Medium;
         b.imageSize=size;
         b.config.labelColor=bright?Vec4::hex(0xffffff):tc.textPrimary;
-        b.config.glass=GlassStyleOverride{};
+        b.config.glass.variant=GlassVariant::Clear;
         b.tick(dt,l.reduceMotion);
         b.draw(ctx,out);
     };
@@ -433,9 +455,29 @@ void msDraw(MSChrome *s,MSLayout l,CGContextRef art,CGImageRef icon,const char *
     if(!outlines.empty()){
         out.texts.insert(out.texts.begin()+toggleLabelIdx,outlines.begin(),outlines.end());
     }
-    (void)firstSidebarBtn;
-    (void)endSidebarBtn;
-    (void)firstHeroGlass;
+    for(size_t i=firstSidebarBtn;i<endSidebarBtn;++i){
+        auto &g=out.glassOverlay[i];
+        if(l.sidebar>24 && !ctx.darkMode){
+            // Clean white circular buttons on the Light Mode sidebar (no gray fill or dark ring).
+            g.fillColor=Vec4::rgba(1.f,1.f,1.f,.82f);
+            g.blurMix=.28f;
+            g.refractionAmount=6.f;
+            g.refractionHeight=6.f;
+            g.dispersion=0.f;
+            g.faceWhite=1.f;
+            g.faceBlack=0.f;
+            g.maxLuma=1.f;
+            g.bleedAmount=-1.f;
+            g.rimHighlightAmount=.32f;
+            g.shadowAlpha=.05f;
+            g.shadowBlur=4.f;
+            g.shadowOffsetY=1.f;
+        }else{
+            prism(g,l.sidebar>24?ctx.darkMode:darkToolbar);
+        }
+    }
+    for(size_t i=endSidebarBtn;i<firstHeroGlass;++i)prism(out.glassOverlay[i],darkToolbar);
+    for(size_t i=firstHeroGlass;i<out.glassOverlay.size();++i)prism(out.glassOverlay[i],true);
     old=l;
     renderer.renderPopup(s->layer,out);
 }
@@ -780,8 +822,13 @@ void msWidget(MSChrome *s,MSWidget w,const char *title,CGImageRef backdrop){
             b.config.labelColor=tc.accentBlue;
         }else b.config.labelColor=w.primary?Vec4::hex(0xffffff):w.destructive?tc.destructiveRed:tc.textPrimary;
         b.tick(w.dt,w.reduceMotion);
-        b.draw(ctx,out);
-        if(w.kind==8)macsteam::drawPosterAction(ctx,out,*title);
+        auto btnCtx=ctx;
+        if(w.kind!=8 && w.kind!=9)btnCtx.materialStyle=lg::MaterialStyle::Vibrant;
+        b.draw(btnCtx,out);
+        if(w.kind==8){
+            macsteam::drawPosterAction(ctx,out,*title);
+            for(auto &g:out.glassMain)prism(g,w.dark,w.primary);
+        }
     }}
     s->initial=false;
     renderer.renderPopup(s->layer,out);
