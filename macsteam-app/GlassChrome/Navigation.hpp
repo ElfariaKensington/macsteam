@@ -82,6 +82,21 @@ struct Navigation {
         const auto &row=layout.rows[Cloud];
         return {row.right()-30,row.y,30,row.h};
     }
+    int nearestRow(float bubbleY) const {
+        const int ref = preview >= 0 ? preview : selected;
+        const float halfH = (ref >= 0 && size_t(ref) < layout.rows.size() && layout.rows[ref].h > 0)
+            ? layout.rows[ref].h * .5f : 17.f;
+        const float centerY = bubbleY + halfH;
+        int best = -1;
+        float bestDist = 1e9f;
+        for (size_t i = 0; i < std::min(items.size(), layout.rows.size()); ++i) {
+            const auto &r = layout.rows[i];
+            if (r.h <= 0 || !sidebarSelectable(items[i])) continue;
+            const float d = std::abs(centerY - r.center().y);
+            if (d < bestDist) { bestDist = d; best = int(i); }
+        }
+        return best;
+    }
     void cancel() { held=preview=-1; dragging=disclosureHeld=disclosureInside=false; }
     bool input(const InputEvent& e) {
         using E=InputEvent;
@@ -116,18 +131,23 @@ struct Navigation {
         if(e.type==E::MouseMove) {
             if(!dragging && std::abs(e.y-origin)<3)return true;
             dragging=true;
-            preview=hit;
             glide.snap(y=std::clamp(e.y-offset,layout.rows[Apps].y,layout.rows[Settings].y));
+            if(hit>=0) {
+                preview=hit;
+            } else {
+                const int near=nearestRow(y);
+                if(near>=0) preview=near;
+            }
         }
         if(e.type==E::MouseUp) {
-            // A disclosure animation can move a different row beneath a
-            // stationary pointer. Only a captured drag can change its target.
-            bool intentional=dragging || held==hit;
+            // Match LiquidGlassCPP's sidebar bubble: releasing outside lands on
+            // the last/nearest row under the bubble instead of snapping back.
+            const int target=dragging ? (hit>=0 ? hit : preview) : held;
             cancel();
-            if(intentional && hit>=0 && !onArrow && (hit!=selected || hit==Cloud || child(hit))) {
-                selected=hit;
-                action=rowAction+hit;
-                activateSidebarItem(items[hit]);
+            if(target>=0 && (target!=selected || target==Cloud || child(target))) {
+                selected=target;
+                action=rowAction+target;
+                activateSidebarItem(items[target]);
             }
         }
         return true;

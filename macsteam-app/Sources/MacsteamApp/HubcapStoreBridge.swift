@@ -88,9 +88,7 @@ final class HubcapStoreBridge {
                 break
             }
             do {
-                let (data, response) = try await session.data(from: URL(string: "http://127.0.0.1:8080/json/list")!)
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-                let targets = try JSONDecoder().decode([Target].self, from: data)
+                let targets = try await Self.fetchTargets(session: session)
                 missed = 0
                 let live = Set(targets.map(\.id))
                 var sharedEndpoint: (String, URL)?
@@ -102,19 +100,13 @@ final class HubcapStoreBridge {
                     propertiesPages.removeValue(forKey: id)?.close()
                 }
                 for target in targets where target.type == "page" && Self.isStoreURL(target.url) {
-                    guard pages[target.id] == nil, let endpoint = target.webSocketDebuggerUrl,
-                          let url = URL(string: endpoint), url.scheme == "ws", url.port == 8080,
-                          ["127.0.0.1", "localhost", "[::1]"].contains(url.host ?? ""),
-                          url.path.hasPrefix("/devtools/page/") else { continue }
+                    guard pages[target.id] == nil, let url = Self.debuggerURL(target) else { continue }
                     let page = HubcapStorePage(socket: session.webSocketTask(with: url), installer: installer)
                     pages[target.id] = page
                     page.start()
                 }
                 for target in targets where target.type == "page" && Self.isPropertiesURL(target.url) {
-                    guard propertiesPages[target.id] == nil, let endpoint = target.webSocketDebuggerUrl,
-                          let url = URL(string: endpoint), url.scheme == "ws", url.port == 8080,
-                          ["127.0.0.1", "localhost", "[::1]"].contains(url.host ?? ""),
-                          url.path.hasPrefix("/devtools/page/") else { continue }
+                    guard propertiesPages[target.id] == nil, let url = Self.debuggerURL(target) else { continue }
                     let page = PropertiesBridgePage(socket: session.webSocketTask(with: url))
                     propertiesPages[target.id] = page
                     page.start()
@@ -178,11 +170,46 @@ final class HubcapStoreBridge {
         value.hasPrefix("about:blank?createflags=4114")
     }
 
+    static let debugListURLs: [URL] = [
+        URL(string: "http://127.0.0.1:8080/json/list")!,
+        URL(string: "http://[::1]:8080/json/list")!,
+    ]
+
+    static func isLocalDebuggerURL(_ url: URL) -> Bool {
+        url.scheme == "ws" && url.port == 8080 &&
+            ["127.0.0.1", "localhost", "::1", "[::1]"].contains(url.host ?? "") &&
+            url.path.hasPrefix("/devtools/page/")
+    }
+
+    static func fetchDebugListData(session: URLSession) async throws -> Data {
+        var lastError: Error = URLError(.cannotConnectToHost)
+        for listURL in debugListURLs {
+            do {
+                let (data, response) = try await session.data(from: listURL)
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                    lastError = URLError(.badServerResponse)
+                    continue
+                }
+                if (try? JSONDecoder().decode([Target].self, from: data)) != nil {
+                    return data
+                }
+                lastError = URLError(.cannotParseResponse)
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    private static func fetchTargets(session: URLSession) async throws -> [Target] {
+        let data = try await fetchDebugListData(session: session)
+        return try JSONDecoder().decode([Target].self, from: data)
+    }
+
     private static func debuggerURL(_ target: Target) -> URL? {
         guard let endpoint = target.webSocketDebuggerUrl,
-              let url = URL(string: endpoint), url.scheme == "ws", url.port == 8080,
-              ["127.0.0.1", "localhost", "[::1]"].contains(url.host ?? ""),
-              url.path.hasPrefix("/devtools/page/") else { return nil }
+              let url = URL(string: endpoint),
+              isLocalDebuggerURL(url) else { return nil }
         return url
     }
 
@@ -225,15 +252,12 @@ final class HubcapStoreBridge {
         configuration.timeoutIntervalForRequest = 3
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
-        let (data, _) = try await session.data(from: URL(string: "http://127.0.0.1:8080/json/list")!)
-        let targets = try JSONDecoder().decode([Target].self, from: data)
+        let targets = try await fetchTargets(session: session)
         guard let target = targets.first(where: {
             guard let url = URL(string: $0.url) else { return false }
             return $0.type == "page" && url.scheme == "https" && url.host == "steamloopback.host"
                 && url.path == "/index.html"
-        }), let endpoint = target.webSocketDebuggerUrl, let url = URL(string: endpoint),
-            url.scheme == "ws", ["127.0.0.1", "localhost", "[::1]"].contains(url.host ?? ""), url.port == 8080,
-            url.path.hasPrefix("/devtools/page/") else { throw URLError(.cannotConnectToHost) }
+        }), let url = debuggerURL(target) else { throw URLError(.cannotConnectToHost) }
         let socket = session.webSocketTask(with: url)
         socket.resume()
         let timeout = Task {

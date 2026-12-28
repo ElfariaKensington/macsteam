@@ -114,4 +114,21 @@ final class SteamUIWebPatchTests: XCTestCase {
         XCTAssertEqual(cleared, 1)
         XCTAssertEqual(AchievementCatalog.earnedIDs(appID: 264710, definitions: defs, steamRoot: dir), ["ACH_THREE"])
     }
+
+    func testLocalDebuggerURLSupportsIPv6LoopbackAndFallback() throws {
+        XCTAssertEqual(HubcapStoreBridge.debugListURLs.map(\.absoluteString), [
+            "http://127.0.0.1:8080/json/list",
+            "http://[::1]:8080/json/list",
+        ])
+        XCTAssertTrue(HubcapStoreBridge.isLocalDebuggerURL(
+            try XCTUnwrap(URL(string: "ws://[::1]:8080/devtools/page/3366586BE55CB240AA861F23DB5A8B12"))))
+        XCTAssertTrue(HubcapStoreBridge.isLocalDebuggerURL(
+            try XCTUnwrap(URL(string: "ws://127.0.0.1:8080/devtools/page/ABC"))))
+        XCTAssertTrue(HubcapStoreBridge.isLocalDebuggerURL(
+            try XCTUnwrap(URL(string: "ws://localhost:8080/devtools/page/ABC"))))
+        XCTAssertFalse(HubcapStoreBridge.isLocalDebuggerURL(
+            try XCTUnwrap(URL(string: "ws://example.com:8080/devtools/page/ABC"))))
+        XCTAssertFalse(HubcapStoreBridge.isLocalDebuggerURL(
+            try XCTUnwrap(URL(string: "ws://[::1]:9090/devtools/page/ABC"))))
+    }
 }

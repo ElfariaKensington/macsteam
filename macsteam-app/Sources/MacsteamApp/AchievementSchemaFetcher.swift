@@ -122,12 +122,12 @@ final class AchievementSchemaFetcher {
     static func evaluateInSharedContext(_ expression: String,
                                         session: URLSession? = nil) async -> String? {
         let session = session ?? URLSession(configuration: .ephemeral)
-        guard let listURL = URL(string: "http://127.0.0.1:8080/json/list"),
-              let (data, _) = try? await session.data(from: listURL),
+        guard let data = try? await HubcapStoreBridge.fetchDebugListData(session: session),
               let targets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
               let target = targets.first(where: { ($0["title"] as? String) == "SharedJSContext" }),
               let endpoint = target["webSocketDebuggerUrl"] as? String,
-              let url = URL(string: endpoint) else {
+              let url = URL(string: endpoint),
+              HubcapStoreBridge.isLocalDebuggerURL(url) else {
             return nil
         }
 
