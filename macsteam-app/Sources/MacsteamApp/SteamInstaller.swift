@@ -204,6 +204,18 @@ enum SteamInstaller {
 
     // MARK: - Preflight
 
+    // An update blocker that sets the user-immutable flag stops Steam's updater
+    // from saving the manifest or renaming steamclient.dylib; it then reverts.
+    static func clearImmutableFlags(in directory: URL = Paths.innerClientMacOS) throws {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+        let out = Subprocess.run("/usr/bin/chflags", ["-R", "nouchg", directory.path])
+        guard out.code == 0 else {
+            let detail = out.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw StepFailure(step: "Prepare Steam client",
+                              detail: detail.isEmpty ? "chflags exit \(out.code)" : detail)
+        }
+    }
+
     static func ensureModifiable() throws {
         let probe = Paths.steamApp
             .appendingPathComponent("Contents/MacOS/.macsteam-write-probe")
@@ -218,6 +230,7 @@ enum SteamInstaller {
         } catch {
             throw StepFailure(step: "Check Steam.app access", detail: error.localizedDescription)
         }
+        try clearImmutableFlags()
     }
 }
 

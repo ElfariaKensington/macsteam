@@ -83,6 +83,24 @@ final class SteamBuildTests: XCTestCase {
         XCTAssertThrowsError(try MacCrab.verifyClient(in: dir))
     }
 
+    func testImmutableClientFilesAreUnlockedBeforeUpdate() throws {
+        let root = try scratch()
+        defer { _ = Subprocess.run("/usr/bin/chflags", ["-R", "nouchg", root.path]) }
+        let pkg = root.appendingPathComponent("package")
+        try Paths.ensureDir(pkg)
+        let dylib = root.appendingPathComponent("steamclient.dylib")
+        let manifest = pkg.appendingPathComponent("steam_client_signed-2_osx.manifest")
+        for file in [dylib, manifest] {
+            try Data("old".utf8).write(to: file)
+            let result = Subprocess.run("/usr/bin/chflags", ["uchg", file.path])
+            XCTAssertEqual(result.code, 0, result.stderr)
+        }
+        try SteamInstaller.clearImmutableFlags(in: root)
+        XCTAssertNoThrow(try fm.moveItem(at: dylib, to: root.appendingPathComponent("steamclient.dylib.old")))
+        XCTAssertNoThrow(try Data("new".utf8).write(to: manifest))
+        XCTAssertNoThrow(try SteamInstaller.clearImmutableFlags(in: root.appendingPathComponent("missing")))
+    }
+
     func testBootstrapperTransitionRetriesOnlyOnceThenFailsClosed() throws {
         let root = try scratch()
         let pkg = root.appendingPathComponent("package")
