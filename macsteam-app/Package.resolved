@@ -1,12 +1,13 @@
 {
-  "originHash" : "7df4324d712ce4976619556d872211714c2e35cf7325ccadae3f9aa7f68ffbed",
+  "originHash" : "eeda402bf57c1b829ee4dfcec4445f830f4a312a594b43eab829fc9e1c3cdb8c",
   "pins" : [
     {
       "identity" : "liquidglasscpp",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ElfariaKensington/LiquidGlassCPP.git",
       "state" : {
-        "revision" : "13e0cac55a56b1bcb8654c37953890f3797929fe"
+        "branch" : "main",
+        "revision" : "efb581b959d9cc3dce89163bf9f93aea40bb3c4d"
       }
     },
     {

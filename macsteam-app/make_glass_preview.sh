@@ -7,6 +7,7 @@ if [[ -e "$app" ]]; then
     echo "Select a new destination for the preview." >&2
     exit 1
 fi
+swift package update liquidglasscpp || echo "warning: could not refresh liquidglasscpp; using Package.resolved" >&2
 swift build -c release -Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "$(xcrun --sdk macosx --show-sdk-version)"
 build=".build/release"
 dst="$app/Contents"

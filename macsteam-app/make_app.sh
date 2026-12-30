@@ -31,6 +31,10 @@ if [ ! -f "$ICON_SRC" ]; then
     swift make_icon.swift
 fi
 
+# Always pull the latest LiquidGlassCPP main commit when building releases/updates
+# (gracefully falling back to Package.resolved if building offline).
+swift package update liquidglasscpp || echo "warning: could not refresh liquidglasscpp; using Package.resolved" >&2
+
 swift build -c release -j "${SWIFT_JOBS:-4}" -Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "$(xcrun --sdk macosx --show-sdk-version)"
 
 rm -rf "$APP"

@@ -5,7 +5,7 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [.library(name: "GlassChrome", targets: ["GlassChrome"])],
     dependencies: [.package(url: "https://github.com/ElfariaKensington/LiquidGlassCPP.git",
-                            revision: "13e0cac55a56b1bcb8654c37953890f3797929fe")],
+                            branch: "main")],
     targets: [
         .target(name: "GlassChrome", dependencies: [
                     .product(name: "LiquidGlassMetal", package: "LiquidGlassCPP")

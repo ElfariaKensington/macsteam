@@ -1,6 +1,6 @@
 # macSteam Glass preview
 
-GlassChrome consumes the stock LiquidGlassMetal product from LiquidGlassCPP through Swift Package Manager. The exact revision is pinned in Package.swift. This is a side-by-side build for evaluating the interface. It shares the on-disk library, has its own preferences, skips helper registration, and omits the deployment payload, client configuration, updater registration and custom URL scheme. The existing production application stays in place.
+GlassChrome consumes the stock LiquidGlassMetal product from LiquidGlassCPP through Swift Package Manager, tracking the main branch and refreshing on release builds. This is a side-by-side build for evaluating the interface. It shares the on-disk library, has its own preferences, skips helper registration, and omits the deployment payload, client configuration, updater registration and custom URL scheme. The existing production application stays in place.
 
 ## Components
 
