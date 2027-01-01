@@ -1,18 +1,17 @@
 import AppKit
 import CloudRedirectKit
 
-// Values match the Cloud Saves row and its five shortcuts in GlassChrome.
+// Top-level peer tabs inside Cloud Saves, matching the toolbar segmented control.
 enum CloudSection: Int, CaseIterable {
-    case storage = 2, library, backups, sync, pins, migration
+    case overview = 0
+    case saves = 1
+    case settings = 2
 
     var title: String {
         switch self {
-        case .storage: "Cloud Saves"
-        case .library: "Game Saves"
-        case .backups: "Backups"
-        case .sync: "Sync Settings"
-        case .pins: "Manifest Pins"
-        case .migration: "Transfers"
+        case .overview: "Overview"
+        case .saves: "Saves"
+        case .settings: "Settings"
         }
     }
 }

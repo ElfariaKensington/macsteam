@@ -22,8 +22,8 @@ final class SidebarBubbleTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(250))
 
         let appsRect = chrome.sidebarRow(1)
-        let steamRect = chrome.sidebarRow(10)
-        let settingsRect = chrome.sidebarRow(11)
+        let steamRect = chrome.sidebarRow(5)
+        let settingsRect = chrome.sidebarRow(6)
         XCTAssertGreaterThan(appsRect.height, 0, "Expected Apps row layout")
         XCTAssertGreaterThan(steamRect.height, 0, "Expected Steam row layout")
         XCTAssertGreaterThan(settingsRect.height, 0, "Expected Settings row layout")
@@ -51,14 +51,14 @@ final class SidebarBubbleTests: XCTestCase {
         chrome.mouseDragged(with: try mouseEvent(.leftMouseDragged, NSPoint(x: 540, y: settingsRect.midY)))
         chrome.mouseUp(with: try mouseEvent(.leftMouseUp, NSPoint(x: 540, y: settingsRect.midY)))
         XCTAssertEqual(selected.last, .config(.settings))
-        XCTAssertEqual(chrome.visiblePage, 11)
+        XCTAssertEqual(chrome.visiblePage, 6)
 
         // 2. Drag from Settings up toward Steam while outside horizontally, release outside -> lands on Steam.
         chrome.mouseDown(with: try mouseEvent(.leftMouseDown, NSPoint(x: settingsRect.midX, y: settingsRect.midY)))
         chrome.mouseDragged(with: try mouseEvent(.leftMouseDragged, NSPoint(x: 620, y: steamRect.midY)))
         chrome.mouseUp(with: try mouseEvent(.leftMouseUp, NSPoint(x: 620, y: steamRect.midY)))
         XCTAssertEqual(selected.last, .steam)
-        XCTAssertEqual(chrome.visiblePage, 10)
+        XCTAssertEqual(chrome.visiblePage, 5)
 
         // 3. Drag past top edge while outside -> clamps to Apps and lands on Apps.
         chrome.mouseDown(with: try mouseEvent(.leftMouseDown, NSPoint(x: steamRect.midX, y: steamRect.midY)))

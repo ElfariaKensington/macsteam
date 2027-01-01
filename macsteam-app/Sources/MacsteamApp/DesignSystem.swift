@@ -112,6 +112,14 @@ final class SettingRow: NSView {
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    func setText(title: String, subtitle: String) {
+        titleLabel.stringValue = title
+        subtitleLabel.stringValue = subtitle
+        subtitleLabel.isHidden = subtitle.isEmpty
+        control.setAccessibilityLabel(title)
+        control.setAccessibilityHelp(subtitle)
+    }
 }
 
 final class SettingsCard: NSView {
@@ -900,13 +908,21 @@ final class GlassSearchField: NSView {
 
 // In-window glass presentation. The sampled region is the app's own content
 // under the panel, captured before insertion. No desktop capture permission.
+private final class PopoverHostView: NSView {
+    var closing = false
+    override func hitTest(_ point: NSPoint) -> NSView? { closing ? nil : super.hitTest(point) }
+}
+
 @MainActor
 final class GlassPopover: NSObject {
     var contentViewController: NSViewController?
     var onClose: (() -> Void)?
     var transient = true
-    private var panel: NSView?
+    private var panel: PopoverHostView?
+    private var closingPanel: PopoverHostView?
     private var child: NSPanel?
+    private var openAnchorPoint: NSPoint?
+    private var openScale: CGFloat = 0.91
 
     static func galleryFrame(target: NSRect, size: NSSize, screen: NSRect) -> NSRect {
         let area = screen.insetBy(dx:8,dy:8)
@@ -923,6 +939,11 @@ final class GlassPopover: NSObject {
     private weak var previousResponder: NSResponder?
     func show(relativeTo rect: NSRect, of anchor: NSView, preferredEdge: NSRectEdge) {
         if isShown { close(); return }
+        if let old = closingPanel {
+            old.layer?.removeAllAnimations()
+            old.removeFromSuperview()
+            closingPanel = nil
+        }
         guard let win = anchor.window, let root = win.contentView, let body = contentViewController?.view else { return }
         self.anchor = anchor
         let target = root.convert(rect, from: anchor)
@@ -957,7 +978,7 @@ final class GlassPopover: NSObject {
             window.contentView?.wantsLayer = true
             child = window
         }
-        let host = NSView(frame: child == nil ? frame : NSRect(x:36,y:36,width:width,height:height))
+        let host = PopoverHostView(frame: child == nil ? frame : NSRect(x:36,y:36,width:width,height:height))
         host.wantsLayer = true
         let glass = (body as? GlassSurface) ?? GlassSurface(frame: host.bounds)
         if gallery == nil { glass.kind = 1 }
@@ -984,6 +1005,8 @@ final class GlassPopover: NSObject {
         host.layer?.masksToBounds = false
         previousResponder = win.firstResponder
         panel = host
+        openScale = importing ? 0.86 : 0.91
+        openAnchorPoint = importing ? NSPoint(x: target.midX, y: target.midY) : nil
         if let child {
             child.contentView?.addSubview(host)
             win.addChildWindow(child,ordered:.above)
@@ -991,7 +1014,7 @@ final class GlassPopover: NSObject {
         } else { root.addSubview(host) }
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             let spring = CASpringAnimation(keyPath: "transform.scale")
-            let scale: CGFloat = importing ? 0.86 : 0.91
+            let scale = openScale
             spring.fromValue = scale; spring.toValue = 1
             spring.mass = 1; spring.damping = 29; spring.stiffness = 405
             spring.duration = spring.settlingDuration
@@ -1064,14 +1087,78 @@ final class GlassPopover: NSObject {
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
         self.panel = nil
         if let field = window?.firstResponder as? NSView, field.isDescendant(of: panel) { window?.makeFirstResponder(previousResponder) }
-        contentViewController?.view.removeFromSuperview()
-        panel.removeFromSuperview()
+        let finishCleanup = { [weak self, weak panel] in
+            guard let panel else { return }
+            if let body = self?.contentViewController?.view, body.superview === panel {
+                body.removeFromSuperview()
+            }
+            panel.removeFromSuperview()
+            if self?.closingPanel === panel { self?.closingPanel = nil }
+        }
         if let child {
+            finishCleanup()
             child.parent?.removeChildWindow(child)
             child.orderOut(nil)
             self.child = nil
+            onClose?()
+            return
         }
         onClose?()
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let layer = panel.layer else {
+            finishCleanup()
+            return
+        }
+        if let old = closingPanel {
+            old.layer?.removeAllAnimations()
+            old.removeFromSuperview()
+        }
+        panel.closing = true
+        closingPanel = panel
+        let scale = openScale
+        let anchorPoint = openAnchorPoint
+        let timing = CAMediaTimingFunction(controlPoints: 0.32, 0.0, 0.67, 1.0)
+        let duration: CFTimeInterval = 0.17
+        let currentScale = (layer.presentation()?.value(forKeyPath: "transform.scale") as? CGFloat) ?? 1
+        let currentOpacity = layer.presentation()?.opacity ?? layer.opacity
+        let currentPos = layer.presentation()?.position ?? layer.position
+        let pivot = layer.position
+        let targetPos = anchorPoint.map {
+            NSPoint(x: pivot.x + ($0.x - pivot.x) * (1 - scale),
+                    y: pivot.y + ($0.y - pivot.y) * (1 - scale))
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock {
+            Task { @MainActor in
+                guard self.closingPanel === panel else { return }
+                finishCleanup()
+            }
+        }
+        layer.removeAllAnimations()
+        layer.transform = CATransform3DMakeScale(scale, scale, 1)
+        if let targetPos { layer.position = targetPos }
+        layer.opacity = 0
+        let scaleAnim = CABasicAnimation(keyPath: "transform.scale")
+        scaleAnim.fromValue = currentScale
+        scaleAnim.toValue = scale
+        scaleAnim.duration = duration
+        scaleAnim.timingFunction = timing
+        layer.add(scaleAnim, forKey: "closeScale")
+        if let targetPos {
+            let moveAnim = CABasicAnimation(keyPath: "position")
+            moveAnim.fromValue = currentPos
+            moveAnim.toValue = targetPos
+            moveAnim.duration = duration
+            moveAnim.timingFunction = timing
+            layer.add(moveAnim, forKey: "closeToImportButton")
+        }
+        let fadeAnim = CABasicAnimation(keyPath: "opacity")
+        fadeAnim.fromValue = currentOpacity
+        fadeAnim.toValue = Float(0)
+        fadeAnim.duration = 0.13
+        fadeAnim.timingFunction = timing
+        layer.add(fadeAnim, forKey: "closeFade")
+        CATransaction.commit()
     }
 }
 

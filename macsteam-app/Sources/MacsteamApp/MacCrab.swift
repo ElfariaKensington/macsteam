@@ -164,6 +164,8 @@ enum MacCrab {
 
         progress?("Clearing macSteam settings")
         try SteamInstaller.disableUpdateBlock()
+        MacsteamRuntimeContent.removeReceipt()
+        try? FileManager.default.removeItem(at: Paths.configDir.appendingPathComponent("dylib.version"))
 
         progress?("macSteam has been removed")
     }

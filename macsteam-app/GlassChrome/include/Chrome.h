@@ -6,8 +6,8 @@ extern "C" {
 typedef struct MSChrome MSChrome;
 typedef struct {
     float width, height, scale, sidebar, heroY, heroH, tabsX, sourceX, searchX, addX, panelWidth, toggleX, themeX, groupWidth, reveal, backdropH;
-    float accentR, accentG, accentB, cloudReveal;
-    int page, cloudExpanded, count, dark, active, fullscreen, apps, store, provider, reduceMotion, arrows, shortcuts, showHint;
+    float accentR, accentG, accentB, cloudTabsX, cloudTabsW;
+    int page, cloud, cloudTab, count, dark, active, fullscreen, apps, store, provider, reduceMotion, arrows, shortcuts, showHint;
 } MSLayout;
 MSChrome *msCreate(void *layer);
 void msDestroy(MSChrome *);

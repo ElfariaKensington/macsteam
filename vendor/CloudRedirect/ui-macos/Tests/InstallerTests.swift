@@ -93,4 +93,58 @@ final class InstallerTests: XCTestCase {
         try FileManager.default.removeItem(at: helper)
         XCTAssertFalse(try RuntimeContent.current(resources: bundled, installed: installed))
     }
+
+    func testManifestAndReceiptSuppressPhantomRebuildsButDetectRealChangesAndTampering() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bundled = root.appendingPathComponent("bundled")
+        let installed = root.appendingPathComponent("installed")
+        let receiptURL = root.appendingPathComponent("runtime-install.json")
+        for dir in [bundled, installed] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            for (name, bytes) in [("cloud_redirect.dylib", "dylib-v1"), ("cloud_redirect_credentials", "helper-v1")] {
+                let file = dir.appendingPathComponent(name)
+                try Data(bytes.utf8).write(to: file)
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+            }
+        }
+        func writeManifest(_ hash: String) throws {
+            let manifest = RuntimeManifest(version: "2.6.6", sourceHash: hash)
+            let data = try JSONEncoder().encode(manifest)
+            try data.write(to: bundled.appendingPathComponent(RuntimeContent.manifestFileName))
+        }
+        try writeManifest("source-hash-1")
+        try RuntimeContent.recordInstall(resources: bundled, installed: installed, receiptURL: receiptURL)
+
+        // 1. Rebuild on a different toolchain changes binary bytes, but sourceHash is unchanged -> no update.
+        try Data("dylib-v1-recompiled".utf8).write(to: bundled.appendingPathComponent("cloud_redirect.dylib"))
+        XCTAssertTrue(try RuntimeContent.current(resources: bundled, installed: installed, receiptURL: receiptURL))
+
+        // 2. Actual source change bumps sourceHash -> update required.
+        try writeManifest("source-hash-2")
+        XCTAssertFalse(try RuntimeContent.current(resources: bundled, installed: installed, receiptURL: receiptURL))
+
+        // 3. Even with matching sourceHash, external tampering with installed binary triggers update.
+        try writeManifest("source-hash-1")
+        XCTAssertTrue(try RuntimeContent.current(resources: bundled, installed: installed, receiptURL: receiptURL))
+        try Data("tampered-dylib".utf8).write(to: installed.appendingPathComponent("cloud_redirect.dylib"))
+        XCTAssertFalse(try RuntimeContent.current(resources: bundled, installed: installed, receiptURL: receiptURL))
+    }
+
+    func testMachOFingerprintIgnoresLCUUIDChurn() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let a = root.appendingPathComponent("a")
+        let b = root.appendingPathComponent("b")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: a)
+        var data = try Data(contentsOf: a)
+        RuntimeContent.zeroMachOUUID(&data)
+        try data.write(to: b)
+        let strippedB = try RuntimeContent.fingerprint(b)
+        // Re-sign copy a and confirm its normalized fingerprint matches zeroed-UUID copy b.
+        _ = try RuntimeInstaller.run(URL(fileURLWithPath: "/usr/bin/codesign"), ["--force", "--sign", "-", a.path])
+        let strippedA = try RuntimeContent.fingerprint(a)
+        XCTAssertEqual(strippedA, strippedB)
+    }
 }

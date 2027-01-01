@@ -51,15 +51,19 @@ final class GlassChromeView: NSView {
     var onSidebarToggle: (CGFloat) -> Void = { _ in }
     var onToggleTheme: () -> Void = {}
     var onTab: (Int) -> Void = { _ in }
+    var onCloudTab: (Int) -> Void = { _ in }
     var onProvider: (Int) -> Void = { _ in }
     var onImport: () -> Void = {}
     let importAnchor = NSView()
     private weak var field: NSSearchField?
     private var page = 1
-    private(set) var cloudExpanded = false
-    private var cloudReveal: CGFloat = 0
-    private var cloudFrom: CGFloat = 0
-    private var cloudStart: CFTimeInterval = 0
+    var cloudTab = 0 {
+        didSet {
+            guard cloudTab != oldValue else { return }
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+            refresh()
+        }
+    }
     private var store = false
     private var reveal: CGFloat = 0
     private var revealStart: CGFloat = 0
@@ -117,7 +121,10 @@ final class GlassChromeView: NSView {
             if sidebarAnimating { return }
             syncNow = true
         } else if let target = note.object as? NSWindow, target === window {
-            if !window.isKeyWindow { cancelOperation(nil) }
+            if !window.isKeyWindow {
+                cancelOperation(nil)
+                msReleaseScratch(renderer)
+            }
         } else if note.name == NSColor.systemColorsDidChangeNotification {
         } else { return }
         dirtyBackdrop = true
@@ -184,43 +191,14 @@ final class GlassChromeView: NSView {
         lastInk = -1
         refresh()
     }
-    // Preserve the selected child when the disclosure is closed. The parent
-    // temporarily carries its highlight until the group is opened again.
     var visibleDestinations: [(row: Int, item: MainViewController.Item)] {
-        var items: [(Int, MainViewController.Item)] = [(1, .config(.apps))]
-        for section in CloudSection.allCases where cloudExpanded || section == .storage {
-            items.append((section.rawValue, .cloud(section)))
-        }
-        items += [(10, .steam), (11, .config(.settings))]
-        return items
+        [(1, .config(.apps)), (2, .cloud), (5, .steam), (6, .config(.settings))]
     }
-    var visiblePage: Int {
-        !cloudExpanded && CloudSection(rawValue: page) != nil ? CloudSection.storage.rawValue : page
-    }
-    func setCloudExpanded(_ open: Bool) {
-        guard open != cloudExpanded else { return }
-        cloudFrom = cloudReveal
-        cloudStart = CACurrentMediaTime()
-        cloudExpanded = open
-        NSAccessibility.post(element: self, notification: .layoutChanged)
-        refresh()
-    }
+    var visiblePage: Int { page }
 
-    func showCloudSection(_ section: CloudSection) {
-        guard page != section.rawValue else { return }
-        page = section.rawValue
-        NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
-        refresh()
-    }
-
-    func select(_ item: MainViewController.Item, reveal: Bool = true) {
-        if case .cloud(let section) = item {
-            if reveal || section != .storage { setCloudExpanded(true) }
-            page = section.rawValue
-        } else {
-            guard let match = visibleDestinations.first(where: { $0.item == item }) else { return }
-            page = match.row
-        }
+    func select(_ item: MainViewController.Item) {
+        guard let match = visibleDestinations.first(where: { $0.item == item }) else { return }
+        page = match.row
         onSelect(item)
         NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
         refresh()
@@ -251,36 +229,42 @@ final class GlassChromeView: NSView {
     private var sidebarElements: [Int: SidebarElement] = [:]
     override func accessibilityChildren() -> [Any]? {
         let other = super.accessibilityChildren() ?? []
-        guard !collapsed, let window else { return other }
+        guard let window else { return other }
         var rows: [Any] = []
-        func add(_ index: Int, _ label: String, _ rect: NSRect, disclosure: Bool = false) {
-            let item = sidebarElements[index] ?? SidebarElement(parent: self, row: index) { [weak self] in
-                guard let self, !self.collapsed else { return }
-                if disclosure { self.setCloudExpanded(!self.cloudExpanded) }
-                else { self.activateRow(index) }
-            }
+        func add(_ index: Int, _ label: String, _ rect: NSRect, selected: Bool, identifier: String? = nil, action: @escaping @MainActor @Sendable () -> Void) {
+            let item = sidebarElements[index] ?? SidebarElement(parent: self, row: index, action: action)
+            if let identifier { item.setAccessibilityIdentifier(identifier) }
             sidebarElements[index] = item
             item.setAccessibilityLabel(label)
             item.setAccessibilityFrame(window.convertToScreen(convert(rect, to: nil)))
-            if disclosure { item.setAccessibilityExpanded(cloudExpanded) }
-            else { item.setAccessibilitySelected(visiblePage == index) }
+            item.setAccessibilitySelected(selected)
             rows.append(item)
         }
-        for (index, destination) in visibleDestinations {
-            let rect = sidebarRow(index)
-            guard !rect.isEmpty else { continue }
-            let title: String
-            switch destination {
-            case .config(let section): title = section.title
-            case .steam: title = "Steam"
-            case .cloud(let section): title = section.title
+        if !collapsed {
+            for (index, destination) in visibleDestinations {
+                let rect = sidebarRow(index)
+                guard !rect.isEmpty else { continue }
+                let title: String
+                switch destination {
+                case .config(let section): title = section.title
+                case .steam: title = "Steam"
+                case .cloud: title = "Cloud Saves"
+                }
+                add(index, title, rect, selected: visiblePage == index) { [weak self] in
+                    guard let self, !self.collapsed else { return }
+                    self.activateRow(index)
+                }
             }
-            if index == CloudSection.storage.rawValue {
-                let (arrow, body) = rect.divided(atDistance: 30, from: .maxXEdge)
-                add(index, title, body)
-                add(90, cloudExpanded ? "Collapse Cloud Saves" : "Expand Cloud Saves", arrow, disclosure: true)
-            } else {
-                add(index, title, rect)
+        }
+        if page == 2, metrics.cloudTabsW > 0 {
+            let titles = ["Overview", "Saves", "Settings"]
+            let segW = CGFloat(metrics.cloudTabsW) / CGFloat(titles.count)
+            for (idx, title) in titles.enumerated() {
+                let rect = NSRect(x: CGFloat(metrics.cloudTabsX) + segW * CGFloat(idx), y: 16, width: segW, height: 36)
+                add(200 + idx, title, rect, selected: cloudTab == idx, identifier: "cloud.tab.\(idx)") { [weak self] in
+                    guard let self else { return }
+                    self.onCloudTab(idx)
+                }
             }
         }
         return rows + other
@@ -288,11 +272,7 @@ final class GlassChromeView: NSView {
 
     private func activateRow(_ row: Int) {
         guard let destination = visibleDestinations.first(where: { $0.row == row }) else { return }
-        if row == CloudSection.storage.rawValue, row == page {
-            setCloudExpanded(!cloudExpanded)
-        } else {
-            select(destination.item)
-        }
+        select(destination.item)
     }
     func configure(search: NSSearchField?, store: Bool, provider: Int) {
         if self.store != store {
@@ -358,6 +338,10 @@ final class GlassChromeView: NSView {
         metrics.tabsX = Float(tabs)
         metrics.sourceX = Float(tabs + group + 10)
         metrics.searchX = Float(search)
+        let cloudW = min(252, max(210, w - add - 144))
+        let cloudX = max(add + 128, min((w + sidebarWidth - cloudW) / 2, w - cloudW - 16))
+        metrics.cloudTabsW = Float(cloudW)
+        metrics.cloudTabsX = Float(cloudX)
         importAnchor.frame = NSRect(x: add, y: 16, width: 36, height: 36)
         if let field {
             let h = ceil(field.cell?.cellSize.height ?? 20)
@@ -439,8 +423,9 @@ final class GlassChromeView: NSView {
     }
     @objc private func searchChanged(_ note: Notification) { refresh() }
     private var invalidateClock: (() -> Void)?
-    private func refresh() {
+    private func refresh(highRate: Bool = false) {
         guard window != nil else { return }
+        if highRate { setClockRate?(true) }
         // With CADisplayLink, unpausing is idempotent and cannot deadlock.
         if let clockLink {
             clockLink(true)
@@ -477,7 +462,8 @@ final class GlassChromeView: NSView {
         }
         let now = CACurrentMediaTime()
         lastSyncPaint = now
-        let dt = min(0.033, max(0, now - lastTime))
+        let rawDt = now - lastTime
+        let dt = rawDt > 0.05 ? (1.0 / 120.0) : min(0.033, max(0, rawDt))
         lastTime = now
         let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let targetPanel: CGFloat = collapsed ? 0 : 1
@@ -508,13 +494,10 @@ final class GlassChromeView: NSView {
         metal.contentsScale = window.backingScaleFactor
         metrics.scale = Float(metal.contentsScale)
         metrics.sidebar = Float(sidebarWidth)
-        let cloudProgress = reduce ? 1 : min(1, max(0, (now - cloudStart) / 0.22))
-        let target: CGFloat = cloudExpanded ? 1 : 0
-        cloudReveal = cloudProgress == 1 ? target : cloudFrom + (target - cloudFrom) * (1 - pow(1 - cloudProgress, 3))
-        metrics.cloudReveal = Float(cloudReveal)
-        metrics.cloudExpanded = cloudExpanded ? 1 : 0
         metrics.page = Int32(page)
         metrics.apps = page == 1 ? 1 : 0
+        metrics.cloud = page == 2 ? 1 : 0
+        metrics.cloudTab = Int32(cloudTab)
         metrics.active = window.isKeyWindow ? 1 : 0
         metrics.fullscreen = window.styleMask.contains(.fullScreen) ? 1 : 0
         metrics.dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? 1 : 0
@@ -597,8 +580,9 @@ final class GlassChromeView: NSView {
         }
         if tracking { return }
         let scrolling = now < scrollBoostUntil
-        let keepRunning = dissolving || dirtyBackdrop || msMoving(renderer) != 0 || fraction < 1 || sidebarAnimating || cloudProgress < 1
-        setClockRate?(sidebarAnimating || fraction < 1 || scrolling || cloudProgress < 1)
+        let moving = msMoving(renderer) != 0
+        let keepRunning = dissolving || dirtyBackdrop || moving || fraction < 1 || sidebarAnimating
+        setClockRate?(sidebarAnimating || fraction < 1 || scrolling || moving)
         if keepRunning {
             if let clockLink {
                 clockLink(true)
@@ -608,7 +592,6 @@ final class GlassChromeView: NSView {
             }
         } else {
             clockLink?(false)
-            if !scrolling { msReleaseScratch(renderer) }
         }
     }
     override func updateTrackingAreas() {
@@ -634,6 +617,10 @@ final class GlassChromeView: NSView {
                 let sx = p.x - CGFloat(metrics.sourceX)
                 if store && (0..<width).contains(sx) { return sx < width / 2 ? 5 : 6 }
                 if p.x >= CGFloat(metrics.searchX) { return 7 }
+            } else if page == 2 {
+                let cx = p.x - CGFloat(metrics.cloudTabsX)
+                let cw = CGFloat(metrics.cloudTabsW)
+                if (0..<cw).contains(cx) { return 10 + Int(min(2, max(0, floor(cx / (cw / 3))))) }
             }
         }
         if !collapsed && abs(p.x - sidebarWidth + 34) < 16 && abs(bounds.height - p.y - 44) < 16 { return 8 }
@@ -649,17 +636,19 @@ final class GlassChromeView: NSView {
         let p = convert(event.locationInWindow, from: nil)
         let result = msInput(renderer, type, Float(p.x), Float(p.y))
         switch result {
-        case 90: setCloudExpanded(!cloudExpanded)
-        case 100...111: activateRow(Int(result) - 100)
+        case 100...106: activateRow(Int(result) - 100)
         case 20, 21: if store != (result == 21) { onTab(Int(result)-20) }
         case 22, 23: if provider != Int(result)-22 { onProvider(Int(result)-22) }
+        case 24...26:
+            let next = Int(result) - 24
+            if cloudTab != next { onCloudTab(next) }
         case 10: window?.performClose(nil)
         case 11: window?.miniaturize(nil)
         case 12: event.modifierFlags.contains(.option) ? window?.zoom(nil) : window?.toggleFullScreen(nil)
         default: break
         }
         if result != -2 || type != 0 || msMoving(renderer) != 0 {
-            refresh()
+            refresh(highRate: type != 0 || msMoving(renderer) != 0)
         }
         return p
     }
@@ -677,18 +666,12 @@ final class GlassChromeView: NSView {
         case 53:
             if pressed != nil || resizeOrigin != nil { cancelOperation(nil) }
             else { super.keyDown(with: event) }
-        case 123 where !collapsed && CloudSection(rawValue: page) != nil:
-            if visiblePage != CloudSection.storage.rawValue { select(.cloud(.storage)) }
-            else { setCloudExpanded(false) }
-        case 124 where !collapsed && CloudSection(rawValue: page) != nil:
-            if !cloudExpanded { setCloudExpanded(true) }
-            else if page == CloudSection.storage.rawValue { select(.cloud(.library)) }
         case 125 where !collapsed, 126 where !collapsed:
             let pages = visibleDestinations
             guard let index = pages.firstIndex(where: { $0.row == visiblePage }) else { return }
             let next = index + (event.keyCode == 125 ? 1 : -1)
             guard pages.indices.contains(next) else { return }
-            select(pages[next].item, reveal: false)
+            select(pages[next].item)
         case 36 where !collapsed, 49 where !collapsed:
             activateRow(visiblePage)
         default: super.keyDown(with: event)

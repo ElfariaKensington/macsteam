@@ -50,7 +50,10 @@ import XCTest
         pane.scroll.documentView?.layoutSubtreeIfNeeded()
     }
 
-    private func tree(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(tree) }
+    private func tree(_ view: NSView) -> [NSView] {
+        guard !view.isHidden else { return [] }
+        return [view] + view.subviews.flatMap(tree)
+    }
 
     private func item<T: NSView>(_ id: String, _ type: T.Type) throws -> T {
         try XCTUnwrap(tree(pane.view).first { $0.identifier?.rawValue == "cloud." + id } as? T, id)
@@ -104,7 +107,7 @@ import XCTest
     }
 
     func testNarrowWideAppearanceAndReturn() async throws {
-        XCTAssertEqual(pane.section, .storage)
+        XCTAssertEqual(pane.section, .overview)
         for width in [480.0, 836.0, 1160.0] {
             for appearance in [NSAppearance.Name.aqua, .darkAqua] {
                 host.appearance = NSAppearance(named: appearance)
@@ -113,11 +116,46 @@ import XCTest
                 for section in CloudSection.allCases.dropFirst() {
                     try await choose(section)
                     try checkLayout()
-                    try await choose(.storage)
-                    XCTAssertEqual(pane.section, .storage)
+                    try await choose(.overview)
+                    XCTAssertEqual(pane.section, .overview)
                 }
             }
         }
+    }
+
+    func testInstallOnlyAppearsWhenNeededOrChanged() async throws {
+        // 1. Not installed -> Install button shown prominently.
+        backend.deploy = ["slssteamInstalled": true, "alreadyDeployed": false, "needsRepair": false, "updateAvailable": false]
+        pane.render()
+        XCTAssertEqual(try item("install", NSButton.self).title, "Install…")
+        XCTAssertFalse(tree(pane.view).contains { $0.identifier?.rawValue == "cloud.statusStrip" })
+
+        // 2. Installed and up to date -> NO Install/Update/Repair button, quiet status strip shown.
+        backend.deploy = ["slssteamInstalled": true, "alreadyDeployed": true, "needsRepair": false, "updateAvailable": false, "statusMessage": "CloudRedirect is active."]
+        pane.render()
+        XCTAssertFalse(tree(pane.view).contains { $0.identifier?.rawValue == "cloud.install" })
+        XCTAssertFalse(tree(pane.view).contains { $0.identifier?.rawValue == "cloud.remove" })
+        XCTAssertTrue(tree(pane.view).contains { $0.identifier?.rawValue == "cloud.statusStrip" })
+        // Remove is tucked cleanly into Settings when installed.
+        try await choose(.settings)
+        XCTAssertNotNil(try item("remove", NSButton.self))
+        try await choose(.overview)
+
+        // 3. Actual runtime update available -> Update button appears.
+        backend.deploy = ["slssteamInstalled": true, "alreadyDeployed": true, "needsRepair": false, "updateAvailable": true]
+        pane.render()
+        XCTAssertEqual(try item("install", NSButton.self).title, "Update…")
+
+        // 4. Repair needed -> Repair button appears.
+        backend.deploy = ["slssteamInstalled": true, "alreadyDeployed": true, "needsRepair": true, "updateAvailable": false]
+        pane.render()
+        XCTAssertEqual(try item("install", NSButton.self).title, "Repair…")
+
+        // 5. Steam missing -> warning strip without an install button.
+        backend.deploy = ["slssteamInstalled": false, "alreadyDeployed": false, "needsRepair": false, "updateAvailable": false]
+        pane.render()
+        XCTAssertFalse(tree(pane.view).contains { $0.identifier?.rawValue == "cloud.install" })
+        XCTAssertTrue(tree(pane.view).contains { $0.identifier?.rawValue == "cloud.statusStrip" })
     }
 
     func testPickerClosesWithoutChangesAndSwitchSaves() async throws {
@@ -134,7 +172,7 @@ import XCTest
         redirect.state = .off
         try await click("redirect")
         XCTAssertFalse(backend.isRedirecting)
-        try await choose(.sync)
+        try await choose(.settings)
         let field = try item("ids", NSTextField.self)
         field.stringValue = "620, 620, 240"
         try await click("saveIDs")
@@ -146,8 +184,8 @@ import XCTest
         XCTAssertEqual(backend.selectedAppIDs, "240, 620")
         let config = try JSONSerialization.jsonObject(with: Data(contentsOf: data.appendingPathComponent("config.json"))) as? [String: Any]
         XCTAssertEqual(config?["retained"] as? Int, 42)
-        try await choose(.storage)
-        XCTAssertEqual(pane.section, .storage)
+        try await choose(.overview)
+        XCTAssertEqual(pane.section, .overview)
     }
 
     func testLocalLibraryPaginationBackupAndReturn() async throws {
@@ -157,7 +195,7 @@ import XCTest
             try Data("sample".utf8).write(to: folder.appendingPathComponent("save.bin"))
         }
         XCTAssertTrue(backend.games.isEmpty)
-        try await choose(.library)
+        try await choose(.saves)
         XCTAssertEqual(backend.games.count, 11)
         try await click("next")
         let row = try item("game.630", SettingRow.self)
@@ -166,36 +204,29 @@ import XCTest
         XCTAssertFalse(tree(pane.view).contains { $0.identifier?.rawValue == "cloud.files.630" })
         try await click("backup.630")
         XCTAssertEqual(backend.backups.count, 1)
-        XCTAssertEqual(pane.section, .library)
+        XCTAssertEqual(pane.section, .saves)
         XCTAssertEqual(pane.listOffset, 8)
         XCTAssertNotNil(try item("game.630", SettingRow.self))
-        try await choose(.backups)
+        // Backup appears immediately inline on the same Saves tab.
+        XCTAssertNotNil(try item("restore.0", NSButton.self))
         try checkLayout()
-        XCTAssertEqual(pane.section, .backups)
-        try await choose(.library)
-        XCTAssertEqual(pane.section, .library)
-        XCTAssertEqual(pane.listOffset, 8)
         try await click("previous")
-        try await choose(.storage)
-        XCTAssertEqual(pane.section, .storage)
+        try await choose(.overview)
+        XCTAssertEqual(pane.section, .overview)
     }
 
     func testSidebarKeyboardOrder() throws {
         let chrome = GlassChromeView(frame: NSRect(x: 0, y: 0, width: 1040, height: 666))
         var selected: [MainViewController.Item] = []
         chrome.onSelect = { selected.append($0) }
-        for key: UInt16 in [125, 124, 125, 125, 125, 125, 125, 125, 125, 126, 126, 123, 123, 125, 126, 125] {
+        for key: UInt16 in [125, 125, 125, 126, 126, 126] {
             let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                 timestamp: 0, windowNumber: host.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
                 isARepeat: false, keyCode: key))
             chrome.keyDown(with: event)
         }
-        XCTAssertEqual(selected, CloudSection.allCases.map { .cloud($0) } + [
-            .steam, .config(.settings), .steam, .cloud(.migration), .cloud(.storage), .steam,
-            .cloud(.storage), .steam
-        ])
-        XCTAssertFalse(chrome.cloudExpanded)
-        XCTAssertEqual(chrome.visibleDestinations.map(\.row), [1, 2, 10, 11])
+        XCTAssertEqual(selected, [.cloud, .steam, .config(.settings), .steam, .cloud, .config(.apps)])
+        XCTAssertEqual(chrome.visibleDestinations.map(\.row), [1, 2, 5, 6])
     }
 
     private func pointer(_ type: NSEvent.EventType, view: NSView, point: NSPoint) throws -> NSEvent {
@@ -217,7 +248,7 @@ import XCTest
         control.mouseUp(with: try pointer(.leftMouseUp, view: control, point: center))
         try await waitForOperation()
         XCTAssertFalse(backend.isRedirecting)
-        try await choose(.sync)
+        try await choose(.settings)
         try item("ids", NSTextField.self).stringValue = "240"
         let save = try item("saveIDs", GlassButton.self)
         let buttonCenter = NSPoint(x: save.bounds.midX, y: save.bounds.midY)
@@ -231,7 +262,7 @@ import XCTest
         try await waitForOperation()
         XCTAssertEqual(backend.selectedAppIDs, "240")
         pane.cancelOperation(nil)
-        XCTAssertEqual(pane.section, .sync)
+        XCTAssertEqual(pane.section, .settings)
     }
 
     func testProviderSelectionAndMigrationGuardWithoutConnecting() async throws {
@@ -253,7 +284,7 @@ import XCTest
         XCTAssertTrue(to.sendAction(to.action, to: to.target))
         let scan = try XCTUnwrap(tree(sheet.view).first { $0.identifier?.rawValue == "cloud.scan" } as? NSButton)
         XCTAssertFalse(scan.isEnabled)
-        XCTAssertEqual(pane.section, .storage)
+        XCTAssertEqual(pane.section, .overview)
         XCTAssertEqual(backend.currentProvider, "local")
     }
 
@@ -264,16 +295,16 @@ import XCTest
         try await Task.sleep(for: .milliseconds(10))
         try await click("cancel")
         XCTAssertEqual(pane.feedback, "Cancelled.")
-        try await choose(.sync)
-        XCTAssertEqual(pane.section, .sync)
-        try await choose(.storage)
+        try await choose(.settings)
+        XCTAssertEqual(pane.section, .settings)
+        try await choose(.overview)
     }
 
     func testSettingsConflictAndRecovery() async throws {
         let config = data.appendingPathComponent("config.json")
         try #"{"provider":"local","enabled":false,"apps":[240],"retained":151}"#
             .write(to: config, atomically: true, encoding: .utf8)
-        try await choose(.sync)
+        try await choose(.settings)
         try item("ids", NSTextField.self).stringValue = "700"
         try await click("saveIDs")
         XCTAssertTrue(pane.feedback.contains("Refresh"))
@@ -284,44 +315,44 @@ import XCTest
 
     func testScrollAndKeyboardReturn() async throws {
         resize(480, 428)
-        try await choose(.sync)
+        try await choose(.settings)
         try item("ids", NSTextField.self).stringValue = "11, 12"
         pane.scroll.contentView.scroll(to: NSPoint(x: 0, y: 130))
         pane.scroll.reflectScrolledClipView(pane.scroll.contentView)
         let initial = pane.scroll.contentView.bounds.minY
         XCTAssertGreaterThan(initial, 0)
-        try await choose(.backups)
+        try await choose(.saves)
         XCTAssertEqual(pane.scroll.contentView.bounds.minY, 0, accuracy: 1)
-        try await choose(.sync)
+        try await choose(.settings)
         XCTAssertEqual(pane.scroll.contentView.bounds.minY, initial, accuracy: 1)
         XCTAssertEqual(try item("ids", NSTextField.self).stringValue, "11, 12")
         XCTAssertEqual(backend.selectedAppIDs, "620")
         pane.cancelOperation(nil)
-        XCTAssertEqual(pane.section, .sync)
+        XCTAssertEqual(pane.section, .settings)
     }
 
     func testLastSelectionWinsWhileReadingAndWriting() async throws {
         pane.run("Reading…", cancellable: true) { owner in
             try await Task.sleep(for: .seconds(8))
-            owner.connectionProvider = "gdrive"
+            owner.credentialValues["bucket"] = "stale"
         }
-        pane.select(.library)
-        pane.select(.sync)
+        pane.select(.saves)
+        pane.select(.settings)
         try await waitForOperation()
-        XCTAssertEqual(pane.section, .sync)
+        XCTAssertEqual(pane.section, .settings)
         XCTAssertEqual(pane.feedback, "")
         var completed = false
         pane.run("Saving…") { _ in
             try await Task.sleep(for: .milliseconds(45))
             completed = true
         }
-        pane.select(.library)
-        pane.select(.backups)
+        pane.select(.overview)
+        pane.select(.saves)
         try await waitForOperation()
         XCTAssertTrue(completed)
-        XCTAssertEqual(pane.section, .backups)
-        try await choose(.storage)
-        XCTAssertEqual(pane.section, .storage)
+        XCTAssertEqual(pane.section, .saves)
+        try await choose(.overview)
+        XCTAssertEqual(pane.section, .overview)
     }
 
     func testPrimaryActionsFollowContextAndDoNotClaimReturn() async throws {
@@ -330,10 +361,12 @@ import XCTest
             XCTAssertTrue(buttons.allSatisfy { $0.isEnabled && $0.keyEquivalent != "\r" })
             return buttons.compactMap { $0.identifier?.rawValue }
         }
+        // When install is needed, Install is the single primary action.
         XCTAssertEqual(primary(pane.view), ["cloud.install"])
+        // Once installed and up to date, provider actions take primary focus directly inline.
+        backend.deploy["alreadyDeployed"] = true
         backend.native.config["provider"] = "gdrive"
         backend.native.publish()
-        pane.connectionProvider = "gdrive"
         pane.render()
         XCTAssertEqual(primary(pane.view), ["cloud.connect"])
         backend.native.authenticated = true
@@ -342,19 +375,14 @@ import XCTest
         XCTAssertEqual(primary(pane.view), ["cloud.test"])
         backend.native.config["provider"] = "s3"
         backend.native.publish()
-        pane.connectionProvider = "s3"
         pane.render()
         XCTAssertEqual(primary(pane.view), ["cloud.saveCredentials"])
-        pane.resetConnection()
-        backend.deploy["alreadyDeployed"] = true
-        pane.render()
-        XCTAssertEqual(primary(pane.view), ["cloud.provider"])
         backend.deploy["needsRepair"] = true
         pane.render()
         XCTAssertEqual(primary(pane.view), ["cloud.install"])
-        XCTAssertNil(try item("remove", GlassButton.self).bezelColor)
-        try await choose(.sync)
+        try await choose(.settings)
         XCTAssertEqual(primary(pane.view), ["cloud.saveIDs"])
+        XCTAssertNil(try item("remove", GlassButton.self).bezelColor)
         let sheet = CloudToolSheet(tool: .transfer, backend: backend)
         XCTAssertEqual(primary(sheet.view), ["cloud.scan"])
         backend.migrationScanned = true
@@ -375,7 +403,7 @@ import XCTest
             "CLOUDREDIRECT_CONFIG_HOME": root.path, "CLOUDREDIRECT_STEAM_HOME": root.appendingPathComponent("Steam").path
         ])
         let initial = CloudSavesViewController(backend: other)
-        initial.select(.sync)
+        initial.select(.settings)
         for _ in 0..<120 where initial.busy { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(initial.busy)
         XCTAssertFalse(initial.feedback.isEmpty)
@@ -384,22 +412,8 @@ import XCTest
         XCTAssertTrue(retry.sendAction(retry.action, to: retry.target))
         for _ in 0..<400 where initial.busy { try await Task.sleep(for: .milliseconds(15)) }
         XCTAssertFalse(initial.busy)
-        XCTAssertEqual(initial.section, .sync)
+        XCTAssertEqual(initial.section, .settings)
         XCTAssertEqual(initial.idsField?.stringValue, "620")
-    }
-
-    func testSidebarTransferCompletesBeforeSwitching() async throws {
-        try await choose(.migration)
-        var finished = false
-        pane.run("Transferring…", cancellable: true) { _ in
-            try await Task.sleep(for: .milliseconds(60))
-            finished = true
-        }
-        pane.select(.storage)
-        XCTAssertEqual(pane.section, .migration)
-        try await waitForOperation()
-        XCTAssertTrue(finished)
-        XCTAssertEqual(pane.section, .storage)
     }
 
     func testTransferCannotBeDismissedWhileCopying() async throws {
@@ -421,20 +435,19 @@ import XCTest
         XCTAssertTrue(done.isEnabled)
         sheet.content.cancelOperation(nil)
         XCTAssertTrue(dismissed)
-        XCTAssertEqual(pane.section, .storage)
+        XCTAssertEqual(pane.section, .overview)
     }
 
-    func testConnectionControlsStayInlineAndClearWhenHidden() async throws {
+    func testConnectionControlsStayDirectlyInlineWithNoManageStep() async throws {
         for provider in ["s3", "r2", "gdrive", "onedrive"] {
             backend.native.config["provider"] = provider
             backend.native.publish()
-            pane.connectionProvider = provider
             pane.credentialValues = ["bucket": "fixture"]
             pane.render()
             for width in [480.0, 836.0] {
                 resize(width, 428)
                 try checkLayout()
-                XCTAssertNotNil(try item("provider", GlassButton.self))
+                XCTAssertFalse(tree(pane.view).contains { $0.identifier?.rawValue == "cloud.provider" })
                 XCTAssertNotNil(try item("location", GlassPicker.self))
                 XCTAssertNotNil(try item("test", GlassButton.self))
                 XCTAssertNotNil(try item("transfer", GlassButton.self))
@@ -445,17 +458,19 @@ import XCTest
                     XCTAssertNotNil(try item("connect", GlassButton.self))
                 }
             }
-            try await click("provider")
-            XCTAssertNil(pane.connectionProvider)
-            XCTAssertTrue(pane.credentialValues.isEmpty)
-            XCTAssertTrue(pane.credentialFields.isEmpty)
-            XCTAssertEqual(pane.section, .storage)
-            XCTAssertNotNil(try item("redirect", GlassSwitch.self))
         }
+        backend.native.config["provider"] = "local"
+        backend.native.publish()
+        pane.resetConnection()
+        pane.render()
+        XCTAssertTrue(pane.credentialValues.isEmpty)
+        XCTAssertTrue(pane.credentialFields.isEmpty)
+        XCTAssertEqual(pane.section, .overview)
+        XCTAssertNotNil(try item("redirect", GlassSwitch.self))
     }
 
     func testMixedLibraryGameActionsAndConfirmationMenu() async throws {
-        try await choose(.library)
+        try await choose(.saves)
         backend.games = [
             ["name": "Local", "appId": 1, "isLocal": true],
             ["name": "Both", "appId": 2, "isLocal": true, "isRemote": true],
@@ -479,31 +494,25 @@ import XCTest
         }
     }
 
-    func testManifestPinsAreInlineAndPreserveUnsavedIDs() async throws {
-        try await choose(.sync)
+    func testManifestPinsAreDirectlyInlineAndPreserveUnsavedIDs() async throws {
+        try await choose(.settings)
         try item("ids", NSTextField.self).stringValue = "620, 240"
-        try await choose(.pins)
         try item("pinning", GlassSwitch.self).state = .on
         try await click("pinning")
-        XCTAssertNotNil(try item("viewPins", GlassButton.self))
-        try await click("viewPins")
-        XCTAssertTrue(pane.showingPins)
+        XCTAssertFalse(tree(pane.view).contains { $0.identifier?.rawValue == "cloud.viewPins" })
         backend.manifestGames = (1...11).map { ["name": "Game \($0)", "appId": $0, "pins": 2] }
         pane.render()
         try await click("next")
         XCTAssertEqual(pane.listOffset, 8)
         XCTAssertNotNil(try item("pin.11", GlassSwitch.self))
         XCTAssertNotNil(try item("pinning", GlassSwitch.self))
-        try await click("viewPins")
-        XCTAssertFalse(pane.showingPins)
-        XCTAssertEqual(pane.section, .pins)
-        try await choose(.sync)
+        XCTAssertEqual(pane.section, .settings)
         XCTAssertEqual(try item("ids", NSTextField.self).stringValue, "620, 240")
         XCTAssertEqual(backend.selectedAppIDs, "620")
     }
 
     func testFileSheetDoesNotReuseAnotherGameOrParentSelection() async throws {
-        try await choose(.library)
+        try await choose(.saves)
         pane.listOffset = 8
         pane.searchText = "chapter"
         backend.cloudFiles = (1...10).map { ["name": "chapter-\($0).bin", "size": $0 * 123] }
@@ -531,17 +540,17 @@ import XCTest
         XCTAssertTrue(pane.currentSelection.isEmpty)
         XCTAssertEqual(pane.listOffset, 8)
         XCTAssertEqual(pane.searchText, "chapter")
-        XCTAssertEqual(pane.section, .library)
+        XCTAssertEqual(pane.section, .saves)
     }
 
     func testOpenPickerClosesOnSectionChange() async throws {
         let picker = try item("location", GlassPicker.self)
         picker.performClick(nil)
         XCTAssertTrue(pane.view.subviews.contains { ($0 as? GlassSurface)?.menuOpen == true })
-        try await choose(.sync)
+        try await choose(.settings)
         XCTAssertFalse(pane.view.subviews.contains { $0 is GlassSurface })
         XCTAssertEqual(backend.currentProvider, "local")
-        try await choose(.storage)
+        try await choose(.overview)
         XCTAssertEqual(try item("location", GlassPicker.self).indexOfSelectedItem, 0)
     }
 
@@ -610,7 +619,8 @@ import XCTest
             panel.appearance = NSAppearance(named: appearance)
             root.subviews.compactMap { $0 as? GlassChromeView }.forEach { $0.removeFromSuperview() }
             let chrome = GlassChromeView(frame: root.bounds, version: version)
-            chrome.select(.cloud(pane.section))
+            chrome.select(.cloud)
+            chrome.cloudTab = pane.section.rawValue
             root.addSubview(chrome)
             root.effectiveAppearance.performAsCurrentDrawingAppearance {
                 root.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
@@ -633,42 +643,41 @@ import XCTest
             let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
             try data.write(to: target.appendingPathComponent(name + ".png"))
         }
-        try await snapshot("overview", .darkAqua)
-        try await snapshot("overview-light", .aqua)
-        pane.connectionProvider = "gdrive"
+        // State 1: Installed and up to date (NO install banner!)
+        backend.deploy = ["slssteamInstalled": true, "alreadyDeployed": true, "needsRepair": false, "updateAvailable": false, "statusMessage": "CloudRedirect is active."]
         pane.render()
-        try await snapshot("inline", .darkAqua)
-        pane.resetConnection()
+        try await snapshot("overview-ready", .darkAqua)
+        try await snapshot("overview-ready-light", .aqua)
+
+        // State 2: Install needed (prominent Install action banner shown)
+        backend.deploy = ["slssteamInstalled": true, "alreadyDeployed": false, "needsRepair": false, "updateAvailable": false]
         pane.render()
-        try await snapshot("compact", .darkAqua, narrow: true)
-        try await choose(.sync)
-        try await snapshot("sync", .darkAqua)
-        try await choose(.storage)
+        try await snapshot("overview-install-needed", .darkAqua)
+
+        // State 3: Saves tab (Games + Local Backups unified)
+        backend.deploy = ["slssteamInstalled": true, "alreadyDeployed": true, "needsRepair": false, "updateAvailable": false, "statusMessage": "CloudRedirect is active."]
         backend.native.config["provider"] = "local"
         backend.native.publish()
-        try await choose(.library)
+        try await choose(.saves)
         backend.games = [
             ["name": "Portal 2", "appId": 620, "isLocal": true, "isRemote": true, "fileCount": 4, "sizeFormatted": "12 MB"],
-            ["name": "Jump Demo", "appId": 121, "isLocal": true, "fileCount": 2, "sizeFormatted": "382 KB"],
-            ["name": "Orbit", "appId": 155, "isRemote": true]
+            ["name": "Hades II", "appId": 1145350, "isLocal": true, "fileCount": 2, "sizeFormatted": "382 KB"],
+            ["name": "Hollow Knight", "appId": 367520, "isRemote": true]
         ]
+        backend.backups = [
+            ["appId": 620, "path": "/tmp/b1", "timestamp": "2027-01-01T14:20:00Z", "fileCount": 4, "sizeFormatted": "12 MB"]
+        ]
+        backend.backupNames = [620: "Portal 2"]
         pane.render()
-        try await snapshot("library", .aqua)
-        try await snapshot("library-small", .darkAqua, narrow: true)
-        try await choose(.storage)
-        backend.native.config["provider"] = "gdrive"
-        backend.native.publish()
-        pane.render()
-        let picker = try item("location", GlassPicker.self)
-        picker.performClick(nil)
-        try await snapshot("picker", .aqua)
-        picker.cancelOperation(nil)
-        backend.native.config["provider"] = "s3"
-        backend.native.publish()
-        pane.connectionProvider = "s3"
-        pane.render()
-        try await snapshot("s3", .darkAqua, narrow: true)
+        try await snapshot("saves", .darkAqua)
+        try await snapshot("saves-light", .aqua)
 
+        // State 4: Settings tab (Sync + Manifest Pins + Steam removal)
+        try await choose(.settings)
+        try await snapshot("settings", .darkAqua)
+        try await snapshot("settings-compact", .darkAqua, narrow: true)
+
+        try await choose(.overview)
         let chrome = try XCTUnwrap(root.subviews.compactMap { $0 as? GlassChromeView }.first)
         var selected: [MainViewController.Item] = []
         chrome.onSelect = { selected.append($0) }
@@ -683,44 +692,22 @@ import XCTest
         }
         let elements = (chrome.accessibilityChildren() ?? []).compactMap { $0 as? NSAccessibilityElement }
         XCTAssertEqual(elements.compactMap { $0.accessibilityLabel() }, [
-            "Apps", "Cloud Saves", "Collapse Cloud Saves", "Game Saves", "Backups",
-            "Sync Settings", "Manifest Pins", "Transfers", "Steam", "Settings"
+            "Apps", "Cloud Saves", "Steam", "Settings", "Overview", "Saves", "Settings"
         ])
         XCTAssertTrue(elements.allSatisfy { $0.isAccessibilityEnabled() })
-        let steam = center(10), storage = center(2)
-        XCTAssertGreaterThan(steam.y, storage.y)
-        XCTAssertLessThan(chrome.sidebarRow(11).maxY, panel.frame.height - 76)
+        let steam = center(5), cloud = center(2)
+        XCTAssertGreaterThan(steam.y, cloud.y)
+        XCTAssertLessThan(chrome.sidebarRow(6).maxY, panel.frame.height - 76)
         chrome.mouseDown(with: try sidebarEvent(.leftMouseDown, steam))
-        chrome.mouseDragged(with: try sidebarEvent(.leftMouseDragged, storage))
+        chrome.mouseDragged(with: try sidebarEvent(.leftMouseDragged, cloud))
         chrome.cancelOperation(nil)
         chrome.mouseUp(with: try sidebarEvent(.leftMouseUp, steam))
         XCTAssertTrue(selected.isEmpty)
-        for point in [steam, storage, center(3), center(4), center(5), center(6), center(7), center(11)] {
+        for point in [steam, cloud, center(6)] {
             chrome.mouseDown(with: try sidebarEvent(.leftMouseDown, point))
             chrome.mouseUp(with: try sidebarEvent(.leftMouseUp, point))
         }
-        XCTAssertEqual(selected, [.steam] + CloudSection.allCases.map { .cloud($0) } + [.config(.settings)])
-        let r = chrome.sidebarRow(2)
-        let arrow = NSPoint(x: r.maxX - 12, y: r.midY)
-        chrome.mouseDown(with: try sidebarEvent(.leftMouseDown, arrow))
-        chrome.mouseUp(with: try sidebarEvent(.leftMouseUp, storage))
-        XCTAssertTrue(chrome.cloudExpanded)
-        chrome.mouseDown(with: try sidebarEvent(.leftMouseDown, arrow))
-        chrome.mouseUp(with: try sidebarEvent(.leftMouseUp, arrow))
-        XCTAssertFalse(chrome.cloudExpanded)
-        try await Task.sleep(for: .milliseconds(400))
-        XCTAssertEqual(chrome.sidebarRow(3), .zero)
-        XCTAssertEqual(chrome.visiblePage, 11)
-        XCTAssertEqual(selected.count, 8)
-        chrome.select(.cloud(.pins))
-        try await Task.sleep(for: .milliseconds(360))
-        let expanded = (chrome.accessibilityChildren() ?? []).compactMap { $0 as? NSAccessibilityElement }
-        let disclosure = try XCTUnwrap(expanded.first { $0.accessibilityLabel() == "Collapse Cloud Saves" })
-        XCTAssertTrue(disclosure.accessibilityPerformPress())
-        try await Task.sleep(for: .milliseconds(360))
-        XCTAssertFalse(chrome.cloudExpanded)
-        XCTAssertEqual(chrome.visiblePage, 2)
-        chrome.setCloudExpanded(true)
+        XCTAssertEqual(selected, [.steam, .cloud, .config(.settings)])
         XCTAssertEqual(chrome.visiblePage, 6)
         chrome.toggleSidebar()
         XCTAssertFalse((chrome.accessibilityChildren() ?? []).contains { $0 is NSAccessibilityElement })

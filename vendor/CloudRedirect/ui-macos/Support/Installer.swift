@@ -78,6 +78,11 @@ public struct RuntimeInstaller {
             _ = try run(URL(fileURLWithPath: "/usr/bin/codesign"), ["--force", "--sign", "-", steam.path])
             if !installing && fm.fileExists(atPath: credentials.path) { try fm.removeItem(at: credentials) }
             if !installing && fm.fileExists(atPath: runtime.path) { try fm.removeItem(at: runtime) }
+            if installing {
+                try? RuntimeContent.recordInstall(resources: resources, installed: executableDirectory)
+            } else {
+                RuntimeContent.removeReceipt()
+            }
             _ = try? run(URL(fileURLWithPath: "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"), ["-f", steam.path])
         } catch {
             if let oldCredentials {

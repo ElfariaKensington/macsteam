@@ -7,6 +7,7 @@ final class ConfigViewController: NSViewController {
     let store: ConfigStore
 
     private var detailContainer: NSView!
+    private var settingsView: NSView?
     private var currentSection: Section = .settings
 
     var hideWhatsNewSwitch: GlassSwitch!
@@ -58,11 +59,18 @@ final class ConfigViewController: NSViewController {
 
     func select(section: Section) {
         if !isViewLoaded { currentSection = section; _ = view; return }
+        if section == currentSection, detailContainer.subviews.contains(where: { !$0.isHidden }) { return }
         showDetail(for: section)
     }
 
     func reloadFromStore() {
         if isViewLoaded {
+            if currentSection == .settings, let hideWhatsNewSwitch, let hideCloudErrorsSwitch {
+                hideWhatsNewSwitch.state = store.config.hideWhatsNew ? .on : .off
+                hideCloudErrorsSwitch.state = store.config.hideCloudErrors ? .on : .off
+                return
+            }
+            settingsView = nil
             showDetail(for: currentSection)
         }
     }
@@ -91,23 +99,32 @@ final class ConfigViewController: NSViewController {
     private func showDetail(for section: Section) {
         currentSection = section
 
-        detailContainer.subviews.forEach { $0.removeFromSuperview() }
-
         let content: NSView
         switch section {
-        case .settings:  content = buildSettingsDetail()
-        case .apps:      content = appsCardList.listView
+        case .settings:
+            if let cached = settingsView {
+                content = cached
+            } else {
+                let built = buildSettingsDetail()
+                settingsView = built
+                content = built
+            }
+        case .apps:
+            content = appsCardList.listView
         }
-        content.translatesAutoresizingMaskIntoConstraints = false
-
-        detailContainer.addSubview(content)
-        let m = Metrics.paneMargin
-        NSLayoutConstraint.activate([
-            content.topAnchor.constraint(equalTo: detailContainer.topAnchor, constant: m),
-            content.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor, constant: m),
-            content.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor, constant: -m),
-            content.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor, constant: -m),
-        ])
+        for sub in detailContainer.subviews where sub !== content { sub.isHidden = true }
+        if content.superview !== detailContainer {
+            content.translatesAutoresizingMaskIntoConstraints = false
+            detailContainer.addSubview(content)
+            let m = Metrics.paneMargin
+            NSLayoutConstraint.activate([
+                content.topAnchor.constraint(equalTo: detailContainer.topAnchor, constant: m),
+                content.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor, constant: m),
+                content.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor, constant: -m),
+                content.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor, constant: -m),
+            ])
+        }
+        content.isHidden = false
     }
 
     private func buildSettingsDetail() -> NSView {

@@ -36,10 +36,9 @@ final class MainViewController: NSViewController {
     private lazy var cloudVC: CloudSavesViewController = {
         let controller = CloudSavesViewController()
         controller.onSectionChange = { [weak self] section in
-            guard let self, case .cloud = self.activeItem else { return }
-            self.activeItem = .cloud(section)
-            self.sidebarVC.showCloudSection(section)
-            self.view.window?.title = section.title
+            guard let self, self.activeItem == .cloud else { return }
+            self.sidebarVC.cloudTab = section.rawValue
+            self.view.window?.title = "Cloud Saves"
         }
         detailContainerVC.addChild(controller)
         return controller
@@ -57,7 +56,7 @@ final class MainViewController: NSViewController {
     private let search = NSSearchToolbarItem(itemIdentifier: .init("apps.search"))
     enum Item: Equatable {
         case steam
-        case cloud(CloudSection)
+        case cloud
         case config(ConfigViewController.Section)
     }
 
@@ -127,6 +126,10 @@ final class MainViewController: NSViewController {
             self?.tab = index
             self?.appsTabChanged()
         }
+        sidebarVC.onCloudTab = { [weak self] index in
+            guard let self, let section = CloudSection(rawValue: index) else { return }
+            self.cloudVC.select(section)
+        }
         sidebarVC.onProvider = { [weak self] index in
             if self?.importPopover.isShown == true { self?.importPopover.close() }
             LuaProvider.current = index == 0 ? .hubcap : .luaTools
@@ -193,13 +196,14 @@ final class MainViewController: NSViewController {
         let child: NSViewController
         let title: String
         switch item {
-        case .cloud(let section):
+        case .cloud:
             child = cloudVC
-            cloudVC.select(section)
-            title = cloudVC.section.title
+            sidebarVC.cloudTab = cloudVC.section.rawValue
+            title = "Cloud Saves"
         case .steam:
             child = steamVC
             title = "Steam"
+            if steamVC.isViewLoaded { steamVC.refresh() }
         case .config(.apps):
             guard showingStore else { showLibrary(); return }
             child = storeVC
@@ -218,17 +222,22 @@ final class MainViewController: NSViewController {
     private func swapDetail(to newView: NSView) {
         let host = detailContainerVC.view
         layoutContent()
-        guard newView.superview !== host else { return }
-        if !host.subviews.isEmpty { host.animatePageChange() }
-        host.subviews.forEach { $0.removeFromSuperview() }
-        newView.translatesAutoresizingMaskIntoConstraints = false
-        host.addSubview(newView)
-        NSLayoutConstraint.activate([
-            newView.topAnchor.constraint(equalTo: host.topAnchor),
-            newView.leadingAnchor.constraint(equalTo: host.leadingAnchor),
-            newView.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-            newView.bottomAnchor.constraint(equalTo: host.bottomAnchor),
-        ])
+        let alreadyVisible = newView.superview === host && !newView.isHidden
+        guard !alreadyVisible else { return }
+        let hadVisible = host.subviews.contains { !$0.isHidden }
+        if hadVisible { host.animatePageChange() }
+        for sub in host.subviews where sub !== newView { sub.isHidden = true }
+        if newView.superview !== host {
+            newView.translatesAutoresizingMaskIntoConstraints = false
+            host.addSubview(newView)
+            NSLayoutConstraint.activate([
+                newView.topAnchor.constraint(equalTo: host.topAnchor),
+                newView.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                newView.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                newView.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+            ])
+        }
+        newView.isHidden = false
     }
 
     // MARK: - Menu / toolbar actions (routed via first responder / nil target)
@@ -394,8 +403,8 @@ extension NSView {
         wantsLayer = true
         let fade = CATransition()
         fade.type = .fade
-        fade.duration = 0.29
-        fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.65, 0.24, 1)
+        fade.duration = 0.18
+        fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.0, 0.2, 1.0)
         layer?.add(fade, forKey: "macsteamPage")
     }
 }

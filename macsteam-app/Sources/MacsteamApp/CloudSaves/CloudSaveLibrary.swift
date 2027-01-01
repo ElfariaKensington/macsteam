@@ -33,12 +33,16 @@ extension CloudSavesViewController {
         addFullWidth(line)
     }
 
-    func refreshLibrary(restoring y: CGFloat? = nil) {
+    func refreshSaves(restoring y: CGFloat? = nil) {
         problemFiles = nil
-        run("Reading saved games…", cancellable: true, restoring: y) { try await $0.backend.loadGames() }
+        run("Reading saved games…", cancellable: true, restoring: y) { owner in
+            await owner.backend.readBackups()
+            try Task.checkCancellation()
+            try await owner.backend.loadGames()
+        }
     }
 
-    func library() {
+    func saves() {
         let rows = gameRows.filter {
             searchText.isEmpty || title(for: $0).localizedCaseInsensitiveContains(searchText)
                 || String(number($0, "appId")).contains(searchText)
@@ -50,7 +54,7 @@ extension CloudSavesViewController {
         search.field.action = #selector(searchGames(_:))
         search.field.setAccessibilityLabel("Search saved games")
         (search.field.cell as? NSSearchFieldCell)?.sendsWholeSearchString = true
-        let line = NSStackView(views: [search, button("Refresh", id: "refreshLibrary") { $0.refreshLibrary() }])
+        let line = NSStackView(views: [search, button("Refresh", id: "refreshLibrary") { $0.refreshSaves() }])
         line.spacing = 8
         addFullWidth(line)
         var games = paged(rows).map { app in
@@ -70,9 +74,10 @@ extension CloudSavesViewController {
                 searchText.isEmpty ? "No saved games found." : "No matching games found."
             games = [SettingRow(title: message, control: label(""))]
         }
-        group(rows.isEmpty ? "Games" : quantity(rows.count, "game"), games)
+        group(rows.isEmpty ? "Saved games" : "Saved games · \(quantity(rows.count, "game"))", games)
         pagination(rows.count)
-        group("Tools", [
+        backupsSection()
+        group("Maintenance", [
             SettingRow(title: "Steam Community files", subtitle: "Files held by Steam for app 760.",
                 control: button("Files…", id: "community") { $0.openTool(.files(760, "")) }),
             SettingRow(title: "Unreferenced files", subtitle: "Look for local files missing from the game inventory.",
@@ -104,6 +109,7 @@ extension CloudSavesViewController {
             let backup = button("Back Up", id: "backup.\(id)") { owner in
                 owner.run("Backing up \(name)…") {
                     try await $0.backend.createBackup(id)
+                    await $0.backend.readBackups()
                     $0.notice("Saved a backup of \(name).")
                 }
             }
@@ -170,17 +176,20 @@ extension CloudSavesViewController {
         }
     }
 
-    func backups() {
+    private func backupsSection() {
         let rows = backend.backups
-        group("Backups", [
-            SettingRow(title: rows.isEmpty ? "No backups yet" : "\(rows.count) saved \(rows.count == 1 ? "copy" : "copies")",
-                       subtitle: rows.isEmpty ? "Use Back Up next to a game in Game Saves." : "Close the game before restoring.",
-                       control: button("Refresh", id: "reloadBackups") { owner in
-                owner.run("Reading backups…") { await $0.backend.readBackups() }
-            })
-        ])
+        if rows.isEmpty {
+            group("Local backups", [
+                SettingRow(title: "No local backups yet",
+                           subtitle: "Use Back Up next to a game above to save a local copy.",
+                           control: label(""))
+            ])
+            return
+        }
+        if backupOffset >= rows.count { backupOffset = max(0, (rows.count - 1) / 8 * 8) }
+        let page = Array(rows.dropFirst(backupOffset).prefix(8))
         let dateParser = ISO8601DateFormatter()
-        let items = paged(rows).enumerated().map { index, row in
+        let items = page.enumerated().map { index, row in
             let id = number(row, "appId")
             let path = row["path"] as? String ?? ""
             let name = backend.backupNames[id].map { $0 == "Unknown game" ? "App \(id)" : $0 } ?? "App \(id)"
@@ -203,8 +212,20 @@ extension CloudSavesViewController {
             controls.spacing = 6
             return SettingRow(title: name, subtitle: detail, control: controls)
         }
-        group("Saved copies", items)
-        pagination(rows.count)
+        group("Local backups · \(rows.count) saved \(rows.count == 1 ? "copy" : "copies")", items)
+        if rows.count > 8 {
+            let previous = button("Previous", id: "previousBackups", enabled: backupOffset > 0) {
+                $0.backupOffset = max(0, $0.backupOffset - 8)
+                $0.render()
+            }
+            let next = button("Next", id: "nextBackups", enabled: backupOffset + 8 < rows.count) {
+                $0.backupOffset += 8
+                $0.render()
+            }
+            let line = NSStackView(views: [previous, label("\(backupOffset + 1)–\(min(rows.count, backupOffset + 8)) of \(rows.count)"), next])
+            line.spacing = 10
+            addFullWidth(line)
+        }
     }
 
     func readFiles(_ id: Int) {

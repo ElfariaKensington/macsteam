@@ -258,13 +258,17 @@ import CloudRedirectSupport
         } ?? [:]
         let registered = RuntimeContent.registered(in: properties)
         let installed = fm.fileExists(atPath: path)
-        let repair = installed != registered || (installed && !fm.isExecutableFile(atPath: path))
+        let helperPath = RuntimeInstaller.executableDirectory.appendingPathComponent("cloud_redirect_credentials").path
+        let repair = installed != registered || (installed && (!fm.isExecutableFile(atPath: path) || !fm.isExecutableFile(atPath: helperPath)))
         var update = false
         var message = ""
         if installed && !repair {
             do {
                 let current = try await Task.detached { try RuntimeContent.current() }.value
                 update = !current
+                if current {
+                    await Task.detached { RuntimeContent.backfillReceiptIfNeeded() }.value
+                }
                 let process = NSWorkspace.shared.runningApplications.first {
                     $0.bundleIdentifier == "com.valvesoftware.steam" || $0.executableURL?.lastPathComponent == "steam_osx"
                 }

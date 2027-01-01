@@ -86,6 +86,64 @@ else
     echo "warning: $SIG_SRC missing -- hooks won't resolve without signatures" >&2
 fi
 
+if [ -f "$APP/Contents/Resources/macsteam.dylib" ]; then
+    python3 - "$PWD/.." "$APP/Contents/Resources/signatures" "$MS_VERSION" "$APP/Contents/Resources/macsteam-runtime-manifest.json" <<'PY'
+import hashlib, json, os, sys
+
+repo_root, staged_sigs, version, out_path = sys.argv[1:5]
+h = hashlib.sha256()
+
+fixed_inputs = [
+    ("Makefile", os.path.join(repo_root, "Makefile")),
+    ("vendor/cJSON.c", os.path.join(repo_root, "vendor/cJSON.c")),
+    ("vendor/cJSON.h", os.path.join(repo_root, "vendor/cJSON.h")),
+]
+for rel, full in fixed_inputs:
+    if os.path.isfile(full):
+        data = open(full, "rb").read()
+        h.update(rel.encode("utf-8") + b"\0" + str(len(data)).encode("ascii") + b"\0" + data)
+
+# Exclude src/version.h because release version bumps change MACSTEAM_VERSION even
+# when no macsteam.dylib code or Steam signatures changed.
+src_root = os.path.join(repo_root, "src")
+src_files = []
+for root, dirs, files in os.walk(src_root):
+    dirs.sort()
+    for fname in sorted(files):
+        if fname == ".DS_Store":
+            continue
+        full = os.path.join(root, fname)
+        if os.path.isfile(full):
+            rel = os.path.relpath(full, repo_root).replace(os.sep, "/")
+            if rel == "src/version.h":
+                continue
+            src_files.append((rel, full))
+for rel, full in sorted(src_files):
+    data = open(full, "rb").read()
+    h.update(rel.encode("utf-8") + b"\0" + str(len(data)).encode("ascii") + b"\0" + data)
+
+if os.path.isdir(staged_sigs):
+    sig_files = []
+    for root, dirs, files in os.walk(staged_sigs):
+        dirs.sort()
+        for fname in sorted(files):
+            if fname == ".DS_Store":
+                continue
+            full = os.path.join(root, fname)
+            if os.path.isfile(full):
+                rel = "signatures/" + os.path.relpath(full, staged_sigs).replace(os.sep, "/")
+                sig_files.append((rel, full))
+    for rel, full in sorted(sig_files):
+        data = open(full, "rb").read()
+        h.update(rel.encode("utf-8") + b"\0" + str(len(data)).encode("ascii") + b"\0" + data)
+
+manifest = {"version": version, "sourceHash": h.hexdigest()}
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(manifest, f, indent=2, sort_keys=True)
+    f.write("\n")
+PY
+fi
+
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

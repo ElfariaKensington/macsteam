@@ -8,6 +8,7 @@ extension CloudSavesViewController {
         run("Changing save location…") { owner in
             try await owner.backend.updateSetting("providerName", value: value)
             owner.resetConnection()
+            await owner.loadProviderCredentialsIfNeeded()
             owner.notice("Restart Steam to use the new location. Existing saves stay in their original location.")
         }
     }
@@ -36,64 +37,65 @@ extension CloudSavesViewController {
         credentialFields.removeAll()
         credentialValues.removeAll()
         credentialOptions.removeAll()
-        connectionProvider = nil
     }
 
-    func openProvider() {
+    func loadProviderCredentialsIfNeeded() async {
         let provider = backend.currentProvider
-        run("Checking connection settings…", cancellable: true) { owner in
-            var values = try await owner.backend.loadCredentials()
-            try Task.checkCancellation()
-            guard provider == owner.backend.currentProvider else {
-                owner.resetConnection()
-                owner.notice("The save location changed. Check the current provider.")
-                return
-            }
-            values.removeValue(forKey: "secret_access_key")
-            owner.credentialValues = values
-            owner.credentialOptions = [:]
-            owner.connectionProvider = provider
+        guard ["gdrive", "onedrive", "r2", "s3"].contains(provider) else {
+            resetConnection()
+            return
         }
+        guard let helper = Bundle.main.resourceURL?.appendingPathComponent("runtime/cloud_redirect_cli"),
+              FileManager.default.isExecutableFile(atPath: helper.path) else {
+            return
+        }
+        guard var values = try? await backend.loadCredentials(),
+              provider == backend.currentProvider else { return }
+        values.removeValue(forKey: "secret_access_key")
+        credentialValues = values
+        credentialOptions = [:]
     }
 
-    func providerSettings() {
-        let kind = backend.currentProvider
-        let ready = backend.bool("providerAuthenticated") || credentialValues["has_secret"] as? Bool == true
-        let object = ["r2", "s3"].contains(kind)
-        let test = button("Test", id: "test", enabled: ready, prominent: !object && ready) { owner in
+    func oauthRow(for kind: String, needsRuntime: Bool) -> SettingRow {
+        let ready = backend.bool("providerAuthenticated")
+        let account = ready ? "Account saved in Keychain." : "Sign in with your browser."
+        let test = button("Test", id: "test", enabled: ready, prominent: !needsRuntime && ready) { owner in
             owner.run("Testing the saved connection…", cancellable: true) {
                 try await $0.backend.checkConnection()
                 $0.notice("Connected to \(providerName(kind)).")
             }
         }
-        if object { objectStorage(kind, test: test); return }
-        if ["gdrive", "onedrive"].contains(kind) {
-            let account = ready ? "Account saved in Keychain." : "Sign in with your browser."
-            let connect = button(ready ? "Disconnect…" : "Sign In…", id: "connect", prominent: !ready) { owner in
-                if ready {
-                    owner.confirm("Disconnect \(providerName(kind))?", message: "Remove the saved sign-in for this provider. Files in the cloud will be kept.", action: "Disconnect", destructive: true) {
-                        $0.run("Disconnecting…") { try await $0.backend.disconnect() }
-                    }
-                } else {
-                    owner.run("Waiting for browser sign-in…", cancellable: true) {
-                        try await $0.backend.connect()
-                        $0.notice("Connected to \(providerName(kind)).")
-                    }
+        let connect = button(ready ? "Disconnect…" : "Sign In…", id: "connect", prominent: !needsRuntime && !ready) { owner in
+            if ready {
+                owner.confirm("Disconnect \(providerName(kind))?", message: "Remove the saved sign-in for this provider. Files in the cloud will be kept.", action: "Disconnect", destructive: true) {
+                    $0.run("Disconnecting…") { try await $0.backend.disconnect() }
+                }
+            } else {
+                owner.run("Waiting for browser sign-in…", cancellable: true) {
+                    try await $0.backend.connect()
+                    $0.notice("Connected to \(providerName(kind)).")
                 }
             }
-            let buttons = NSStackView(views: ready ? [connect, test] : [test, connect])
-            buttons.spacing = 6
-            group("Account", [SettingRow(title: providerName(kind), subtitle: account, control: buttons)])
         }
+        let buttons = NSStackView(views: ready ? [connect, test] : [test, connect])
+        buttons.spacing = 6
+        return SettingRow(title: providerName(kind), subtitle: account, control: buttons)
     }
 
     func captureCredentials() {
         for (key, field) in credentialFields where key != "secret_access_key" { credentialValues[key] = field.stringValue }
     }
 
-    private func objectStorage(_ kind: String, test: NSButton) {
+    func objectStorageCard(_ kind: String, needsRuntime: Bool) {
         let r2 = kind == "r2"
         let hasSecret = credentialValues["has_secret"] as? Bool == true
+        let ready = backend.bool("providerAuthenticated") || hasSecret
+        let test = button("Test", id: "test", enabled: ready, prominent: false) { owner in
+            owner.run("Testing the saved connection…", cancellable: true) {
+                try await $0.backend.checkConnection()
+                $0.notice("Connected to \(providerName(kind)).")
+            }
+        }
         var fields: [(String, String)] = r2 ? [("account_id", "Account ID")] : []
         fields += [("access_key_id", "Access key ID"), ("secret_access_key", "Secret access key"),
                    ("bucket", "Bucket"), ("key_prefix", "Key prefix"), ("endpoint", "Endpoint")]
@@ -117,7 +119,7 @@ extension CloudSavesViewController {
                 rows.append(toggle(name, detail, id: key, value: value) { $0.credentialOptions[key] = $1 })
             }
         }
-        let save = button("Save and Test", id: "saveCredentials", prominent: true) { $0.saveObjectStorage() }
+        let save = button("Save and Test", id: "saveCredentials", prominent: !needsRuntime) { $0.saveObjectStorage() }
         let actions = NSStackView(views: [test, save])
         actions.spacing = 6
         rows.append(SettingRow(title: "Save credentials in Keychain", control: actions))

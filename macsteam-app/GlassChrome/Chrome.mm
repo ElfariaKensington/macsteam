@@ -92,7 +92,7 @@ struct WindowChrome {
     TextEditState search;
     Spring1D searchHover{0,.22f,.85f}, searchPress{0,.16f,.68f}, searchScale{1,.24f,.65f};
     bool searchHeld = false;
-    macsteam::Segment tabs, source;
+    macsteam::Segment tabs, source, cloudTabs;
 };
 
 struct PopupChrome {
@@ -191,6 +191,10 @@ int msInput(MSChrome *s,int type,float x,float y){
             if(source>=0)return 22+source;
         }
     }
+    if(w.old.cloud || type==3){
+        int ctab=w.cloudTabs.input(event);
+        if(ctab>=0)return 24+ctab;
+    }
     int clicked=-1;
     int nowHover=-1;
     for(int i=1;i<=8;i++){
@@ -231,7 +235,7 @@ int msMoving(MSChrome *s){
         }
     }
     const bool searchAnim=w.old.apps && (springMoving(w.searchHover) || springMoving(w.searchPress) || springMoving(w.searchScale));
-    return actionsMoving || searchAnim || (w.old.apps && (w.tabs.moving() || w.source.moving())) || (w.old.sidebar && !nav.layout.rows.empty() &&
+    return actionsMoving || searchAnim || (w.old.apps && (w.tabs.moving() || w.source.moving())) || (w.old.cloud && w.cloudTabs.moving()) || (w.old.sidebar && !nav.layout.rows.empty() &&
         (nav.lift!=(nav.held>=0?1.f:0.f) || (!nav.dragging && nav.y!=nav.layout.rows[nav.held>=0?nav.held:nav.selected].y)));
 }
 
@@ -310,7 +314,7 @@ void msDraw(MSChrome *s,MSLayout l,CGContextRef art,CGImageRef icon,const char *
         }
     }
     const float backdropScale=(w.toolbarStrip && w.stripPtH>1.f)?float(w.toolbarStrip.height())/w.stripPtH:1.f;
-    if(l.sidebar!=old.sidebar || l.active!=old.active || l.page!=old.page || l.cloudExpanded!=old.cloudExpanded)nav.cancel();
+    if(l.sidebar!=old.sidebar || l.active!=old.active || l.page!=old.page)nav.cancel();
     if(l.sidebar>3){
         nav.config.surfaceGlass.fillColor=ctx.darkMode?Vec4::rgba(.14,.145,.165,.58):Vec4::rgba(.968,.97,.976,.56);
         nav.config.surfaceGlass.cornerRadius=30;
@@ -318,20 +322,21 @@ void msDraw(MSChrome *s,MSLayout l,CGContextRef art,CGImageRef icon,const char *
         nav.config.selection.bubbleGlass.rimHighlightAmount=ctx.darkMode?.10f:.34f;
         nav.config.selection.bubbleGlass.bleedAmount=0.f;
         auto panel=drawSidebarSurface(ctx,out,tc,l.panelWidth-20,l.sidebar/l.panelWidth,true,s->window.cornerRadius,&nav.config);
-        nav.arrange(panel,l.page,l.cloudReveal,l.cloudExpanded);
+        nav.arrange(panel,l.page);
         nav.tick(dt,l.reduceMotion);
         auto firstTopLens=out.glassTopLens.size();
         nav.draw(ctx,out,l.count,{l.accentR,l.accentG,l.accentB,1});
         if(nav.lift>0.f){
-            const float t=nav.lift;
+            const float t=clampf(nav.lift,0.f,1.f);
             for(size_t i=firstTopLens;i<out.glassTopLens.size();++i){
                 auto &g=out.glassTopLens[i];
-                // Prismatic Crystal optics on the lifted/dragged sidebar selection bubble.
-                g.refractionHeight=4.2f+7.3f*t;
-                g.refractionAmount=5.2f+22.8f*t;
-                g.dispersion=.85f+2.75f*t;
-                g.saturation=1.04f+.42f*t;
-                g.rimHighlightAmount=(ctx.darkMode?.10f:.34f)+(ctx.darkMode?.22f:.16f)*t;
+                // Bold Prismatic Crystal rim refraction (8.0pt bevel, 26pt refraction, 3.0 dispersion)
+                // that keeps strong meniscus depth on the glass rim while staying clear of the row icon center.
+                g.refractionHeight=4.0f+4.0f*t;
+                g.refractionAmount=6.0f+20.0f*t;
+                g.dispersion=0.8f+2.2f*t;
+                g.saturation=1.05f+.40f*t;
+                g.rimHighlightAmount=(ctx.darkMode?.34f:.48f)*t;
             }
         }
         float y=panel.bottom()-34;
@@ -368,6 +373,7 @@ void msDraw(MSChrome *s,MSLayout l,CGContextRef art,CGImageRef icon,const char *
     auto toggleLabelIdx=out.texts.size();
     action(6,{l.toggleX,18,32,32},"sf:sidebar.left",17,true,false);
     auto endSidebarBtn=out.glassOverlay.size();
+    size_t lightCloudTrack=SIZE_MAX;
     auto firstLabel=out.texts.size();
     if(l.apps){
         action(7,{l.addX,16,36,36},"sf:plus",18,true,artwork);
@@ -395,6 +401,11 @@ void msDraw(MSChrome *s,MSLayout l,CGContextRef art,CGImageRef icon,const char *
             const char *hint=l.width-l.searchX<210?"Search":!l.store?"Search Apps":l.provider?"Search Steam":"Search Hubcap";
             putTextCmd(ctx,out,hint,l.searchX+35,34,14,FontWeight::Regular,tc.textPrimary,0,2);
         }
+    }else if(l.cloud){
+        putTextCmd(ctx,out,nav.items[Navigation::Cloud].label,l.addX+10,34,
+                   16,FontWeight::Semibold,tc.textPrimary,0,2);
+        if(!ctx.darkMode)lightCloudTrack=out.glassOverlay.size();
+        w.cloudTabs.draw(ctx,out,{l.cloudTabsX,16,l.cloudTabsW,36},{"Overview","Saves","Settings"},l.cloudTab,dt,l.reduceMotion,false);
     }else if(l.page>=0 && size_t(l.page)<nav.items.size()){
         putTextCmd(ctx,out,nav.items[l.page].label,l.addX+10,34,
                    16,FontWeight::Semibold,tc.textPrimary,0,2);
@@ -476,7 +487,26 @@ void msDraw(MSChrome *s,MSLayout l,CGContextRef art,CGImageRef icon,const char *
             prism(g,l.sidebar>24?ctx.darkMode:darkToolbar);
         }
     }
-    for(size_t i=endSidebarBtn;i<firstHeroGlass;++i)prism(out.glassOverlay[i],darkToolbar);
+    for(size_t i=endSidebarBtn;i<firstHeroGlass;++i){
+        if(i==lightCloudTrack){
+            auto &g=out.glassOverlay[i];
+            g.fillColor=Vec4::rgba(0.f,0.f,0.f,.06f);
+            g.blurMix=.28f;
+            g.refractionAmount=8.f;
+            g.refractionHeight=6.f;
+            g.dispersion=.35f;
+            g.faceWhite=1.f;
+            g.faceBlack=.02f;
+            g.maxLuma=1.f;
+            g.bleedAmount=-1.f;
+            g.rimHighlightAmount=.34f;
+            g.shadowAlpha=.07f;
+            g.shadowBlur=5.f;
+            g.shadowOffsetY=1.5f;
+        }else{
+            prism(out.glassOverlay[i],darkToolbar);
+        }
+    }
     for(size_t i=firstHeroGlass;i<out.glassOverlay.size();++i)prism(out.glassOverlay[i],true);
     old=l;
     renderer.renderPopup(s->layer,out);
@@ -682,8 +712,7 @@ void msWidget(MSChrome *s,MSWidget w,const char *title,CGImageRef backdrop){
         config.icon="sf:magnifyingglass";
         config.fontSize=13.f;
         config.showClearButton=false;
-        config.focusRingWidth=w.primary?2.f:0.f;
-        config.focusRingColor=Vec4{w.red,w.green,w.blue,w.dark?.58f:.48f};
+        config.focusRingWidth=0.f;
         config.glass.variant=GlassVariant::ControlPill;
         if(!w.dark){
             config.glass.fillColor=Vec4::rgba(1.f,1.f,1.f,.94f);
@@ -708,7 +737,7 @@ void msWidget(MSChrome *s,MSWidget w,const char *title,CGImageRef backdrop){
         }
         s->searchField.text.clear();
         drawGlassSearchBar(ctx,out,renderer,tc,box,s->searchField,
-                           false,w.primary?1.f:0.f,config.placeholder,false,&config,
+                           false,0.f,config.placeholder,false,&config,
                            s->searchHover.value,s->searchPress.value,s->searchScale.value);
         break;
     }

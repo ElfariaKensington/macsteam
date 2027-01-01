@@ -90,22 +90,29 @@ int main() {
     }
 
     Navigation nav;
-    nav.arrange({10,10,184,460},nav.Apps,0,false);
+    nav.arrange({10,10,184,460},nav.Apps);
     int calls=0;
-    for(int i:{nav.Apps,nav.Steam,nav.Settings})nav.items[i].onSelect=[&]{++calls;};
+    for(int i:{nav.Apps,nav.Cloud,nav.Steam,nav.Settings})nav.items[i].onSelect=[&]{++calls;};
     auto send=[&](InputEvent::Type type,int row){
         auto p=nav.layout.rows[row].center();
         return nav.input({type,p.x,p.y});
     };
     assert(!send(InputEvent::MouseDown,0));
-    assert(send(InputEvent::MouseDown,nav.Apps));
+    send(InputEvent::MouseDown,nav.Apps);
     auto start=nav.y;
     send(InputEvent::MouseMove,nav.Steam);
     for(int step=0;step<20;step++)nav.tick(1.f/120,false);
     assert(nav.y>start && nav.lift>.75f && nav.selected==nav.Apps && !calls);
+    // Releasing outside while dragging lands on the last previewed row (Steam).
     nav.input({InputEvent::MouseUp,404,181});
     for(int i=0;i<120;i++)nav.tick(1.f/120,false);
-    assert(nav.y==start && nav.lift==0 && !calls);
+    assert(nav.selected==nav.Steam && nav.lift==0 && calls==1);
+    // Return to Apps cleanly for subsequent checks.
+    send(InputEvent::MouseDown,nav.Apps);
+    send(InputEvent::MouseUp,nav.Apps);
+    nav.tick(.01f,true);
+    calls=0;
+    assert(nav.selected==nav.Apps && nav.y==start);
     for(auto signal:{InputEvent::FocusLost,InputEvent::Cancel}){
         send(InputEvent::MouseDown,nav.Settings);
         nav.input(InputEvent::signal(signal));
@@ -124,26 +131,14 @@ int main() {
     send(InputEvent::MouseUp,nav.Apps);
     nav.tick(.01f,true);
     assert(calls==2 && nav.y==start);
-    // A row moving under a stationary pointer cannot claim the mouse-up.
-    {
-        Navigation changing;
-        changing.arrange({10,10,184,460},nav.Apps,0,false);
-        auto oldPoint=changing.layout.rows[nav.Steam].center();
-        assert(changing.input({InputEvent::MouseDown,oldPoint.x,oldPoint.y}));
-        changing.arrange({10,10,184,460},nav.Apps,1,true);
-        assert(changing.layout.hitTest(oldPoint,changing.items)!=nav.Steam);
-        changing.input({InputEvent::MouseUp,oldPoint.x,oldPoint.y});
-        assert(changing.selected==nav.Apps && changing.action==-1);
-    }
-    // Every visible macSteam row has the same idle frame under the
-    // pointer. Selection, captured drag and disclosure still react.
-    for(bool dark:{false,true})for(bool open:{false,true})for(auto surface:{lg::Rect{10,10,184,460},lg::Rect{10,10,184,646},lg::Rect{10,10,256,740}}){
-        for(int current:{nav.Apps,nav.Cloud,nav.Games,nav.Backups,nav.Sync,nav.Pins,nav.Transfers,nav.Steam,nav.Settings}){
+    // Flat sidebar: 4 selectable rows (Apps, Cloud Saves, Steam, Settings), no nested children.
+    for(bool dark:{false,true})for(auto surface:{lg::Rect{10,10,184,460},lg::Rect{10,10,184,646},lg::Rect{10,10,256,740}}){
+        for(int current:{nav.Apps,nav.Cloud,nav.Steam,nav.Settings}){
             Navigation sidebar;
-            sidebar.arrange(surface,current,open?1.f:0.f,open);
+            sidebar.arrange(surface,current);
             sidebar.tick(.016f,true);
             assert(sidebar.layout.maxScroll==0);
-            assert(sidebar.selected==(!open && sidebar.child(current)?sidebar.Cloud:current));
+            assert(sidebar.selected==current);
             assert(sidebar.items[nav.Cloud].label=="Cloud Saves" && sidebarSelectable(sidebar.items[nav.Cloud]));
             ElementContext ctx;
             ctx.darkMode=dark;
@@ -152,9 +147,11 @@ int main() {
             DrawList idle;
             sidebar.draw(ctx,idle,9,Vec4::hex(0x007aff));
             assert(idle.glassOverlay.size()==1 && idle.glassTopLens.empty());
+            int selectableCount=0;
             for(size_t i=0;i<sidebar.items.size();++i){
                 if(!sidebarSelectable(sidebar.items[i])) continue;
-                assert(sidebar.items[i].indentLevel==(sidebar.child(i)?1:0));
+                ++selectableCount;
+                assert(sidebar.items[i].indentLevel==0);
                 auto r=sidebar.layout.rows[i];
                 assert(r.bottom()<=sidebar.layout.viewport.bottom());
                 for(float x:{r.x+2,r.center().x,r.right()-8}){
@@ -171,15 +168,8 @@ int main() {
                     assert(glass.pointerY==idle.glassOverlay.front().pointerY);
                 }
             }
-            auto arrow=sidebar.disclosure().center();
-            sidebar.input({InputEvent::MouseDown,arrow.x,arrow.y});
-            sidebar.input(InputEvent::signal(InputEvent::FocusLost));
-            sidebar.input({InputEvent::MouseUp,arrow.x,arrow.y});
-            assert(sidebar.action==-1);
-            sidebar.input({InputEvent::MouseDown,arrow.x,arrow.y});
-            sidebar.input({InputEvent::MouseUp,arrow.x,arrow.y});
-            assert(sidebar.action==Navigation::toggleCloud);
-            auto point=sidebar.layout.rows[open?nav.Games:nav.Cloud].center();
+            assert(selectableCount==4);
+            auto point=sidebar.layout.rows[nav.Cloud].center();
             ctx.mouse=point;
             ctx.pointerDown=true;
             sidebar.input({InputEvent::MouseDown,point.x,point.y});
@@ -189,8 +179,38 @@ int main() {
             assert(held.glassTopLens.size()==1 && held.glassTopLens.front().pressAmount==1);
             sidebar.input({InputEvent::MouseUp,-10,-10});
             sidebar.tick(.016f,true);
-            assert(sidebar.lift==0 && sidebar.action==-1);
+            assert(sidebar.lift==0);
+            if(current==nav.Cloud) assert(sidebar.action==-1);
+            else assert(sidebar.action==Navigation::rowAction+nav.Cloud);
         }
+    }
+    // 3-segment Cloud Saves toolbar pill works across all three segments and smoothly ramps track HDR on drag.
+    {
+        Segment cloudTab;
+        cloudTab.control.frame={200,16,246,36};
+        ElementContext hdrCtx;
+        hdrCtx.windowActive=true;
+        hdrCtx.darkMode=false;
+        hdrCtx.displayHeadroom=2.0f;
+        DrawList d;
+        cloudTab.draw(hdrCtx,d,cloudTab.control.frame,{"Overview","Saves","Settings"},0,1.f/120,false,false);
+        assert(d.glassOverlay.back().pressAmount==0.f);
+        assert(d.uiOverlayRects.back().fillColor.w>0.9f && d.uiOverlayRects.back().borderWidth>0.f);
+        cloudTab.input({InputEvent::MouseDown,240,34});
+        float prevPress=0.f;
+        for(int step=0;step<24;++step){
+            d.clear();
+            cloudTab.draw(hdrCtx,d,cloudTab.control.frame,{"Overview","Saves","Settings"},0,1.f/120,false,false);
+            const auto &track=d.glassOverlay.back();
+            assert(track.pressAmount>=prevPress-0.001f);
+            prevPress=track.pressAmount;
+        }
+        assert(prevPress>0.5f && d.glassOverlay.back().hdrPressShine>0.2f && d.glassOverlay.back().hdrMaxHeadroom>1.4f);
+        assert(cloudTab.input({InputEvent::MouseUp,323,34})==1 && cloudTab.control.value()==1);
+        cloudTab.input({InputEvent::MouseDown,323,34});
+        assert(cloudTab.input({InputEvent::MouseUp,420,34})==2 && cloudTab.control.value()==2);
+        cloudTab.input({InputEvent::MouseDown,420,34});
+        assert(cloudTab.input({InputEvent::MouseUp,220,34})==0 && cloudTab.control.value()==0);
     }
     for(float width:{126.f,146.f}){
         Segment tab;

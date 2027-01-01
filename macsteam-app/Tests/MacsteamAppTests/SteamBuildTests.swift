@@ -212,4 +212,119 @@ final class SteamBuildTests: XCTestCase {
                        PinnedManifest.text)
         print("Staged and verified \(files.count - MacCrab.manifestNames.count) Valve components")
     }
+
+    func testNeedsActionSuppressesInstallPromptWhenCurrent() {
+        XCTAssertFalse(SteamInstaller.needsAction(status: .installed, change: nil))
+        XCTAssertFalse(SteamInstaller.needsAction(status: .steamMissing, change: nil))
+        XCTAssertFalse(SteamInstaller.needsAction(status: .steamMissing, change: .update))
+        XCTAssertTrue(SteamInstaller.needsAction(status: .notInstalled, change: nil))
+        XCTAssertTrue(SteamInstaller.needsAction(status: .foreign, change: nil))
+        XCTAssertTrue(SteamInstaller.needsAction(status: .outdated(bundled: "0.8.3.18", deployed: "0.8.3.17"), change: nil))
+        XCTAssertTrue(SteamInstaller.needsAction(status: .installed, change: .update))
+        XCTAssertTrue(SteamInstaller.needsAction(status: .installed, change: .downgrade))
+        XCTAssertTrue(SteamInstaller.needsAction(status: .installed, change: .restore))
+    }
+
+    func testRuntimeContentDetectsRealChangesAndIgnoresVersionOnlyRebuilds() throws {
+        let root = try scratch()
+        let bundledDylib = root.appendingPathComponent("bundled/macsteam.dylib")
+        let installedDylib = root.appendingPathComponent("installed/macsteam.dylib")
+        let bundledSigs = root.appendingPathComponent("bundled/signatures/macos.arm64")
+        let installedSigs = root.appendingPathComponent("installed/signatures/macos.arm64")
+        let receiptURL = root.appendingPathComponent("config/dylib-install.json")
+        try Paths.ensureDir(bundledDylib.deletingLastPathComponent())
+        try Paths.ensureDir(installedDylib.deletingLastPathComponent())
+        try Paths.ensureDir(bundledSigs)
+        try Paths.ensureDir(installedSigs)
+
+        func writeExec(_ data: Data, to url: URL) throws {
+            try data.write(to: url)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+
+        try writeExec(Data("macsteam-binary-v1".utf8), to: bundledDylib)
+        try writeExec(Data("macsteam-binary-v1".utf8), to: installedDylib)
+        try Data(#"{"steam_build":"1797911173"}"#.utf8).write(to: bundledSigs.appendingPathComponent("1797911173.json"))
+        try Data(#"{"steam_build":"1797911173"}"#.utf8).write(to: installedSigs.appendingPathComponent("1797911173.json"))
+
+        let manifestV1 = MacsteamRuntimeManifest(version: "0.8.3.17", sourceHash: "hash-a")
+
+        // Identical files are current and backfill the receipt.
+        XCTAssertTrue(try MacsteamRuntimeContent.isCurrent(
+            bundledDylib: bundledDylib,
+            bundledSignatures: bundledSigs.deletingLastPathComponent(),
+            manifest: manifestV1,
+            installedDylib: installedDylib,
+            installedSignatures: installedSigs.deletingLastPathComponent(),
+            receiptURL: receiptURL
+        ))
+        MacsteamRuntimeContent.backfillReceiptIfNeeded(
+            manifest: manifestV1,
+            installedDylib: installedDylib,
+            installedSignatures: installedSigs.deletingLastPathComponent(),
+            receiptURL: receiptURL
+        )
+        XCTAssertEqual(MacsteamRuntimeContent.readReceipt(at: receiptURL)?.sourceHash, "hash-a")
+
+        // Version-bump rebuild: different dylib bytes, same sourceHash -> still current (no Update prompt).
+        let manifestV2SameSource = MacsteamRuntimeManifest(version: "0.8.3.18", sourceHash: "hash-a")
+        try writeExec(Data("macsteam-binary-v2-rebuilt-same-code".utf8), to: bundledDylib)
+        XCTAssertTrue(try MacsteamRuntimeContent.isCurrent(
+            bundledDylib: bundledDylib,
+            bundledSignatures: bundledSigs.deletingLastPathComponent(),
+            manifest: manifestV2SameSource,
+            installedDylib: installedDylib,
+            installedSignatures: installedSigs.deletingLastPathComponent(),
+            receiptURL: receiptURL
+        ))
+
+        // Real library change: sourceHash changed -> outdated (triggers Update).
+        let manifestV2NewCode = MacsteamRuntimeManifest(version: "0.8.3.18", sourceHash: "hash-b")
+        XCTAssertFalse(try MacsteamRuntimeContent.isCurrent(
+            bundledDylib: bundledDylib,
+            bundledSignatures: bundledSigs.deletingLastPathComponent(),
+            manifest: manifestV2NewCode,
+            installedDylib: installedDylib,
+            installedSignatures: installedSigs.deletingLastPathComponent(),
+            receiptURL: receiptURL
+        ))
+
+        // Signature file change -> outdated even when sourceHash matches.
+        try Data(#"{"steam_build":"1797911173","updated":true}"#.utf8)
+            .write(to: bundledSigs.appendingPathComponent("1797911173.json"))
+        XCTAssertFalse(try MacsteamRuntimeContent.isCurrent(
+            bundledDylib: bundledDylib,
+            bundledSignatures: bundledSigs.deletingLastPathComponent(),
+            manifest: manifestV2SameSource,
+            installedDylib: installedDylib,
+            installedSignatures: installedSigs.deletingLastPathComponent(),
+            receiptURL: receiptURL
+        ))
+
+        // Restore signatures, then simulate external tampering of installed dylib -> outdated.
+        try Data(#"{"steam_build":"1797911173"}"#.utf8)
+            .write(to: bundledSigs.appendingPathComponent("1797911173.json"))
+        try writeExec(Data("tampered-binary".utf8), to: installedDylib)
+        XCTAssertFalse(try MacsteamRuntimeContent.isCurrent(
+            bundledDylib: bundledDylib,
+            bundledSignatures: bundledSigs.deletingLastPathComponent(),
+            manifest: manifestV2SameSource,
+            installedDylib: installedDylib,
+            installedSignatures: installedSigs.deletingLastPathComponent(),
+            receiptURL: receiptURL
+        ))
+
+        // Non-executable installed dylib -> outdated.
+        try writeExec(Data("macsteam-binary-v1".utf8), to: bundledDylib)
+        try writeExec(Data("macsteam-binary-v1".utf8), to: installedDylib)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: installedDylib.path)
+        XCTAssertFalse(try MacsteamRuntimeContent.isCurrent(
+            bundledDylib: bundledDylib,
+            bundledSignatures: bundledSigs.deletingLastPathComponent(),
+            manifest: manifestV1,
+            installedDylib: installedDylib,
+            installedSignatures: installedSigs.deletingLastPathComponent(),
+            receiptURL: receiptURL
+        ))
+    }
 }

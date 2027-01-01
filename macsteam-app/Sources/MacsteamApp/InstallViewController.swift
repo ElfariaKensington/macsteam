@@ -3,6 +3,8 @@ import AppKit
 
 final class SteamViewController: NSViewController {
     private let pane = MaintenancePane()
+    private var actionGroup: NSView!
+    private var installRow: SettingRow!
     private var installButton: NSButton!
     private var uninstallButton: NSButton!
     private var updateBlockButton: NSButton!
@@ -24,9 +26,13 @@ final class SteamViewController: NSViewController {
 
         repairButton = makeButton(title: "Repair…", target: self, action: #selector(doRepair))
         pane.addHeader(openButton: openButton)
-        pane.addGroup("Installation", rows: [
-            SettingRow(title: "Steam integration", subtitle: "Install macSteam on Steam build \(MacCrab.supportedVersion).",
-                       control: installButton),
+        installRow = SettingRow(
+            title: "Steam integration",
+            subtitle: "Install macSteam on Steam build \(MacCrab.supportedVersion).",
+            control: installButton
+        )
+        actionGroup = pane.addGroup("Action needed", rows: [installRow])
+        pane.addGroup("Steam updates", rows: [
             SettingRow(title: "Steam client updates", subtitle: "Installation blocks automatic client updates, including security fixes.",
                        control: updateBlockButton)
         ])
@@ -49,7 +55,7 @@ final class SteamViewController: NSViewController {
     // MARK: - Status rendering
 
     func refresh() {
-        guard !busy else { return }
+        guard !busy, isViewLoaded else { return }
         let status = SteamInstaller.status()
         let hasPayload = (bundledDylib != nil)
         let blockOn = SteamInstaller.updateBlockEnabled()
@@ -63,7 +69,25 @@ final class SteamViewController: NSViewController {
         repairButton.isEnabled = status != .steamMissing
         openButton.isEnabled = status != .steamMissing
 
+        let needsAction = SteamInstaller.needsAction(status: status, change: change)
+        actionGroup.isHidden = !needsAction
         installButton.title = SteamInstaller.installTitle(status: status, change: change)
+        installButton.keyEquivalent = needsAction ? "\r" : ""
+        if needsAction {
+            let rowTitle: String
+            let rowSubtitle: String
+            if let change {
+                rowTitle = "\(change.rawValue) Steam integration"
+                rowSubtitle = "Install Steam build \(MacCrab.supportedVersion) and macSteam."
+            } else if case .outdated = status {
+                rowTitle = "Update macSteam library"
+                rowSubtitle = "Install the updated macSteam library and Steam signatures."
+            } else {
+                rowTitle = "Steam integration"
+                rowSubtitle = "Install macSteam on Steam build \(MacCrab.supportedVersion)."
+            }
+            installRow.setText(title: rowTitle, subtitle: rowSubtitle)
+        }
         switch status {
         case .installed, .outdated, .foreign: uninstallButton.isEnabled = true
         default: uninstallButton.isEnabled = false
@@ -72,7 +96,7 @@ final class SteamViewController: NSViewController {
         updateBlockButton.title = blockOn ? "Allow Updates" : "Block Updates"
         updateBlockButton.isEnabled = status != .steamMissing && (blockOn || SteamInstaller.isDeployed(status))
 
-        installButton.isEnabled = hasPayload && status != .steamMissing
+        installButton.isEnabled = hasPayload && needsAction
     }
 
     private struct Summary {
@@ -93,12 +117,17 @@ final class SteamViewController: NSViewController {
                            detail: "Steam isn't in your Applications folder. Install it from Valve, then come back.")
         case .installed:
             return blockOn
-                ? Summary(tone: .ok, headline: "Installed", detail: "")
+                ? Summary(tone: .ok, headline: "Installed", detail: "macSteam library is installed and up to date.")
                 : Summary(tone: .warn, headline: "Installed, updates allowed",
                           detail: "Steam can update its client. macSteam will stay inactive on builds without matching signatures.")
         case .outdated(let bundled, let deployed):
-            return Summary(tone: .warn, headline: "Steam integration update available",
-                           detail: "Click Update to upgrade the integration in Steam from v\(deployed) to v\(bundled).")
+            let detail: String
+            if !deployed.isEmpty && !bundled.isEmpty && deployed != bundled {
+                detail = "A newer macSteam library is ready (v\(deployed) → v\(bundled)). Click Update to apply it."
+            } else {
+                detail = "The macSteam library or Steam signatures changed. Click Update to apply the update."
+            }
+            return Summary(tone: .warn, headline: "macSteam library update available", detail: detail)
         case .notInstalled, .foreign:
             return Summary(tone: .ok, headline: "Ready to install",
                            detail: "Steam is present. Click Install to patch it.")
@@ -298,14 +327,22 @@ private final class MaintenancePane {
         ])
     }
 
-    func addGroup(_ title: String, rows: [SettingRow]) {
+    @discardableResult
+    func addGroup(_ title: String, rows: [SettingRow]) -> NSView {
         let label = settingsGroupLabel(title)
         label.font = .systemFont(ofSize: 14, weight: .semibold)
         label.textColor = .labelColor
         let card = SettingsCard(rows: rows)
-        column.addArrangedSubview(label)
-        column.setCustomSpacing(10, after: label)
-        column.addArrangedSubview(card)
-        card.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+        let group = NSStackView(views: [label, card])
+        group.orientation = .vertical
+        group.alignment = .leading
+        group.spacing = 10
+        group.translatesAutoresizingMaskIntoConstraints = false
+        column.addArrangedSubview(group)
+        NSLayoutConstraint.activate([
+            group.widthAnchor.constraint(equalTo: column.widthAnchor),
+            card.widthAnchor.constraint(equalTo: group.widthAnchor),
+        ])
+        return group
     }
 }

@@ -1,5 +1,238 @@
 // Steam.app installer
+import CryptoKit
 import Foundation
+
+struct MacsteamRuntimeManifest: Codable, Equatable, Sendable {
+    let version: String
+    let sourceHash: String
+}
+
+struct MacsteamInstallReceipt: Codable, Equatable, Sendable {
+    let version: String
+    let sourceHash: String
+    let dylibFingerprint: String
+    let signaturesHash: String
+}
+
+enum MacsteamRuntimeContent {
+    static let manifestFileName = "macsteam-runtime-manifest.json"
+    static var defaultReceiptURL: URL {
+        Paths.configDir.appendingPathComponent("dylib-install.json")
+    }
+
+    private struct CacheKey: Hashable {
+        let path: String
+        let size: UInt64
+        let modified: TimeInterval
+    }
+
+    private static let cacheLock = NSLock()
+    private nonisolated(unsafe) static var fingerprintCache: [CacheKey: String] = [:]
+
+    static func readManifest(in resources: URL? = Bundle.main.resourceURL) -> MacsteamRuntimeManifest? {
+        guard let resources else { return nil }
+        let url = resources.appendingPathComponent(manifestFileName)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(MacsteamRuntimeManifest.self, from: data)
+    }
+
+    static func readReceipt(at url: URL = defaultReceiptURL) -> MacsteamInstallReceipt? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(MacsteamInstallReceipt.self, from: data)
+    }
+
+    static func directoryHash(_ directory: URL) -> String? {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: directory.path, isDirectory: &isDir), isDir.boolValue else {
+            return nil
+        }
+        let basePath = directory.standardizedFileURL.path
+        let prefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
+        guard let enumerator = fm.enumerator(
+            at: directory.standardizedFileURL,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsPackageDescendants]
+        ) else { return nil }
+        var files: [(String, URL)] = []
+        while let url = enumerator.nextObject() as? URL {
+            guard url.lastPathComponent != ".DS_Store",
+                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+                continue
+            }
+            let stdPath = url.standardizedFileURL.path
+            guard stdPath.hasPrefix(prefix) else { continue }
+            let rel = String(stdPath.dropFirst(prefix.count))
+            files.append((rel, url))
+        }
+        guard !files.isEmpty else { return nil }
+        files.sort { $0.0 < $1.0 }
+        var hasher = SHA256()
+        for (rel, url) in files {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            hasher.update(data: Data(rel.utf8))
+            hasher.update(data: Data([0]))
+            hasher.update(data: Data(String(data.count).utf8))
+            hasher.update(data: Data([0]))
+            hasher.update(data: data)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Zero out Mach-O LC_UUID (cmd == 0x1b, 16 bytes) in single-arch or universal
+    /// binaries so non-functional linker UUID churn never triggers a false update.
+    static func zeroMachOUUID(_ data: inout Data) {
+        func readU32(_ offset: Int, bigEndian: Bool) -> UInt32? {
+            guard offset >= 0, offset + 4 <= data.count else { return nil }
+            let raw = data.subdata(in: offset..<(offset + 4)).withUnsafeBytes { $0.load(as: UInt32.self) }
+            return bigEndian ? UInt32(bigEndian: raw) : UInt32(littleEndian: raw)
+        }
+        func patchSlice(base: Int, length: Int) {
+            guard length >= 32, let magic = readU32(base, bigEndian: false) else { return }
+            let is64 = magic == 0xfeedfacf || magic == 0xcffaedfe
+            let is32 = magic == 0xfeedface || magic == 0xcefaedfe
+            guard is64 || is32 else { return }
+            let bigEndian = magic == 0xcffaedfe || magic == 0xcefaedfe
+            guard let ncmds = readU32(base + 16, bigEndian: bigEndian) else { return }
+            var cursor = base + (is64 ? 32 : 28)
+            let limit = min(data.count, base + length)
+            for _ in 0..<ncmds {
+                guard cursor + 8 <= limit,
+                      let cmd = readU32(cursor, bigEndian: bigEndian),
+                      let cmdsize = readU32(cursor + 4, bigEndian: bigEndian),
+                      cmdsize >= 8, cursor + Int(cmdsize) <= limit else { break }
+                if cmd == 0x1b, cmdsize >= 24 {
+                    data.replaceSubrange((cursor + 8)..<(cursor + 24), with: repeatElement(UInt8(0), count: 16))
+                }
+                cursor += Int(cmdsize)
+            }
+        }
+        guard let magic = readU32(0, bigEndian: true) else { return }
+        if magic == 0xcafebabe {
+            guard let nfat = readU32(4, bigEndian: true) else { return }
+            for i in 0..<Int(nfat) {
+                let entry = 8 + i * 20
+                guard let offset = readU32(entry + 8, bigEndian: true),
+                      let size = readU32(entry + 12, bigEndian: true) else { break }
+                patchSlice(base: Int(offset), length: Int(size))
+            }
+        } else {
+            patchSlice(base: 0, length: data.count)
+        }
+    }
+
+    static func computeFingerprintHex(_ url: URL) throws -> String {
+        let data = try Data(contentsOf: url)
+        let magic = data.prefix(4).map { String(format: "%02x", $0) }.joined()
+        let executable = ["cffaedfe", "feedfacf", "cefaedfe", "feedface", "cafebabe", "bebafeca", "cafebabf", "bfbafeca"].contains(magic)
+        let digest: SHA256.Digest
+        if !executable {
+            digest = SHA256.hash(data: data)
+        } else {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let copy = directory.appendingPathComponent("macsteam.dylib")
+            try data.write(to: copy)
+            _ = Subprocess.run("/usr/bin/codesign", ["--remove-signature", copy.path])
+            _ = Subprocess.run("/usr/bin/strip", ["-S", "-x", copy.path])
+            var stripped = try Data(contentsOf: copy)
+            zeroMachOUUID(&stripped)
+            digest = SHA256.hash(data: stripped)
+        }
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func dylibFingerprintHex(_ url: URL) throws -> String {
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        let modified = (attrs[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+        let key = CacheKey(path: url.standardizedFileURL.path, size: size, modified: modified)
+        cacheLock.lock()
+        if let cached = fingerprintCache[key] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+        let computed = try computeFingerprintHex(url)
+        cacheLock.lock()
+        fingerprintCache[key] = computed
+        cacheLock.unlock()
+        return computed
+    }
+
+    static func recordInstall(
+        manifest: MacsteamRuntimeManifest?,
+        installedDylib: URL = Paths.steamAppInjectedDylib,
+        installedSignatures: URL = Paths.signaturesDir,
+        receiptURL: URL = defaultReceiptURL
+    ) throws {
+        guard let manifest else { return }
+        let dylibFP = try dylibFingerprintHex(installedDylib)
+        let sigsHash = directoryHash(installedSignatures) ?? ""
+        let receipt = MacsteamInstallReceipt(
+            version: manifest.version,
+            sourceHash: manifest.sourceHash,
+            dylibFingerprint: dylibFP,
+            signaturesHash: sigsHash
+        )
+        try Paths.ensureDir(receiptURL.deletingLastPathComponent())
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(receipt).write(to: receiptURL, options: .atomic)
+    }
+
+    static func backfillReceiptIfNeeded(
+        manifest: MacsteamRuntimeManifest?,
+        installedDylib: URL = Paths.steamAppInjectedDylib,
+        installedSignatures: URL = Paths.signaturesDir,
+        receiptURL: URL = defaultReceiptURL
+    ) {
+        guard manifest != nil, !FileManager.default.fileExists(atPath: receiptURL.path) else { return }
+        try? recordInstall(
+            manifest: manifest,
+            installedDylib: installedDylib,
+            installedSignatures: installedSignatures,
+            receiptURL: receiptURL
+        )
+    }
+
+    static func removeReceipt(at url: URL = defaultReceiptURL) {
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    static func isCurrent(
+        bundledDylib: URL,
+        bundledSignatures: URL?,
+        manifest: MacsteamRuntimeManifest?,
+        installedDylib: URL = Paths.steamAppInjectedDylib,
+        installedSignatures: URL = Paths.signaturesDir,
+        receiptURL: URL? = defaultReceiptURL
+    ) throws -> Bool {
+        let fm = FileManager.default
+        guard fm.isExecutableFile(atPath: installedDylib.path) else { return false }
+
+        let bundledSigHash = bundledSignatures.flatMap { directoryHash($0) }
+        let installedSigHash = directoryHash(installedSignatures)
+        if let bundledSigHash, installedSigHash != bundledSigHash {
+            return false
+        }
+
+        if fm.contentsEqual(atPath: bundledDylib.path, andPath: installedDylib.path) {
+            return true
+        }
+
+        let installedFP = try dylibFingerprintHex(installedDylib)
+        if let manifest, let receiptURL, let receipt = readReceipt(at: receiptURL),
+           receipt.dylibFingerprint == installedFP,
+           (bundledSigHash == nil || receipt.signaturesHash == installedSigHash) {
+            return receipt.sourceHash == manifest.sourceHash
+        }
+
+        let bundledFP = try dylibFingerprintHex(bundledDylib)
+        return bundledFP == installedFP
+    }
+}
 
 enum SteamInstaller {
 
@@ -22,6 +255,16 @@ enum SteamInstaller {
         }
     }
 
+    static func needsAction(status: Status, change: MacCrab.Change?) -> Bool {
+        guard status != .steamMissing else { return false }
+        if change != nil { return true }
+        switch status {
+        case .installed: return false
+        case .notInstalled, .foreign, .outdated: return true
+        case .steamMissing: return false
+        }
+    }
+
     static func installTitle(status: Status, change: MacCrab.Change?) -> String {
         if status == .steamMissing { return "Install" }
         if let change { return change.rawValue }
@@ -40,9 +283,20 @@ enum SteamInstaller {
         let insertsUs = insertedLibraries().contains(Paths.steamAppInjectedDylib.path)
 
         if dylibPresent && insertsUs {
-            let bundled = bundledDylibVersion()
-            let deployed = deployedDylibVersion()
-            if let bundled, let deployed, bundled != deployed {
+            if let bundledDylib = Bundle.main.url(forResource: "macsteam", withExtension: "dylib") {
+                let bundledSignatures = Bundle.main.url(forResource: "signatures", withExtension: nil)
+                let manifest = MacsteamRuntimeContent.readManifest()
+                let current = (try? MacsteamRuntimeContent.isCurrent(
+                    bundledDylib: bundledDylib,
+                    bundledSignatures: bundledSignatures,
+                    manifest: manifest
+                )) ?? false
+                if current {
+                    MacsteamRuntimeContent.backfillReceiptIfNeeded(manifest: manifest)
+                    return .installed
+                }
+                let bundled = bundledDylibVersion() ?? manifest?.version ?? ""
+                let deployed = MacsteamRuntimeContent.readReceipt()?.version ?? deployedDylibVersion() ?? ""
                 return .outdated(bundled: bundled, deployed: deployed)
             }
             return .installed
@@ -111,6 +365,8 @@ enum SteamInstaller {
         try adhocSign(Paths.steamAppExecutable)
         try adhocSign(Paths.steamApp)
 
+        try? MacsteamRuntimeContent.recordInstall(manifest: MacsteamRuntimeContent.readManifest())
+
         try? HubcapStoreBridge.enableCEFDebugging(in: Paths.innerClientMacOS)
         if let executable = Bundle.main.executableURL {
             try? Paths.ensureDir(Paths.configDir)
@@ -129,10 +385,11 @@ enum SteamInstaller {
     // MARK: - LSEnvironment read
 
     static func lsEnvironmentInsert() -> String? {
-        let out = Subprocess.run("/usr/libexec/PlistBuddy",
-                      ["-c", "Print :LSEnvironment:DYLD_INSERT_LIBRARIES", Paths.steamAppInfoPlist.path])
-        guard out.code == 0 else { return nil }
-        let v = out.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = try? Data(contentsOf: Paths.steamAppInfoPlist),
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+              let env = plist["LSEnvironment"] as? [String: Any],
+              let raw = env["DYLD_INSERT_LIBRARIES"] as? String else { return nil }
+        let v = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return v.isEmpty ? nil : v
     }
 
